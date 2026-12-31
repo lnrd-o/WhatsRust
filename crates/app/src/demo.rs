@@ -113,6 +113,7 @@ pub fn show_call(window: &MainWindow) {
     window.set_call_time("4:05".into());
     window.set_call_phase(if given("--ringing") { "ringing" } else { "connected" }.into());
     window.set_video_asked(given("--asked"));
+    window.set_microphone_silent(given("--silent"));
     window.set_call_small(given("--small"));
     if given("--video") {
         window.set_peer_picture(landscape([150, 200, 220], [60, 104, 84]));

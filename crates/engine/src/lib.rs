@@ -97,6 +97,8 @@ pub enum Update {
     VideoAsked(bool),
     /// New pictures wait in [`Engine::screen`].
     CallPictures,
+    /// Whether the microphone gives no signal at all during a call.
+    MicrophoneSilent(bool),
     Recording(bool),
     RecordingSaved(PathBuf),
     CallsChanged,

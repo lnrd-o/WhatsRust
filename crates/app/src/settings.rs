@@ -3,7 +3,7 @@
 use whatsrust_store::{Result, Store};
 use slint::ComponentHandle;
 
-use crate::{MainWindow, Preferences, Theme, themes};
+use crate::{MainWindow, Preferences, Theme, sounds, themes};
 
 impl Preferences {
     pub const fn initial() -> Self {
@@ -16,6 +16,9 @@ impl Preferences {
             show_online: true,
             share_typing: true,
             noise: 1,
+            message_sound: 1,
+            ringtone: 1,
+            volume: 1,
         }
     }
 }
@@ -44,6 +47,9 @@ pub fn load(store: &Store) -> Result<Preferences> {
         show_online: flag("show_online", initial.show_online)?,
         share_typing: flag("share_typing", initial.share_typing)?,
         noise: choice("noise", 3, initial.noise)?,
+        message_sound: choice("message_sound", sounds::MESSAGE_CHOICES, initial.message_sound)?,
+        ringtone: choice("ringtone", sounds::RINGTONE_CHOICES, initial.ringtone)?,
+        volume: choice("volume", 3, initial.volume)?,
     })
 }
 
@@ -57,7 +63,10 @@ pub fn save(store: &mut Store, preferences: &Preferences) -> Result<()> {
         store.set_setting("send_receipts", flag(preferences.send_receipts))?;
         store.set_setting("show_online", flag(preferences.show_online))?;
         store.set_setting("share_typing", flag(preferences.share_typing))?;
-        store.set_setting("noise", &preferences.noise.to_string())
+        store.set_setting("noise", &preferences.noise.to_string())?;
+        store.set_setting("message_sound", &preferences.message_sound.to_string())?;
+        store.set_setting("ringtone", &preferences.ringtone.to_string())?;
+        store.set_setting("volume", &preferences.volume.to_string())
     })
 }
 
@@ -88,6 +97,9 @@ mod tests {
             show_online: false,
             share_typing: false,
             noise: 2,
+            message_sound: 6,
+            ringtone: 0,
+            volume: 2,
         };
         save(&mut store, &changed).unwrap();
         assert_eq!(load(&store).unwrap(), changed);

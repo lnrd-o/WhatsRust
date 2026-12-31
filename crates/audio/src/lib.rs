@@ -3,12 +3,14 @@
 
 mod device;
 mod noise;
+mod tones;
 mod voice;
 
 pub use device::{
     Playback, Processing, capture, capture_call, microphones, play, play_on, speakers,
 };
 pub use noise::{Noise, NoiseControl};
+pub use tones::{MESSAGE_SOUNDS, RINGTONES, convert, dialing, message_sound, ringtone};
 pub use voice::{VoiceNote, decode, encode};
 
 /// Rate used for calls and voice notes, always mono.

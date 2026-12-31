@@ -3,6 +3,7 @@
 mod calls;
 mod demo;
 mod settings;
+mod sounds;
 mod themes;
 mod view;
 
@@ -69,6 +70,7 @@ struct App {
     caller: String,
     call_started: Option<std::time::Instant>,
     call_clock: slint::Timer,
+    sounds: sounds::Sounds,
 }
 
 type Shared = Rc<RefCell<App>>;
@@ -671,11 +673,12 @@ impl App {
                 }
                 self.show_chats();
             }
-            Update::NewMessage { chat, .. } => {
+            Update::NewMessage { chat, id } => {
                 let is_open = self.open_chat.as_ref() == Some(&chat);
                 let on_screen = window.window().is_visible()
                     && !window.window().is_minimized()
                     && window.get_page() != Page::Settings;
+                self.announce_message(&chat, &id, is_open && on_screen);
                 if is_open && on_screen {
                     self.open(chat);
                 } else {
@@ -709,6 +712,7 @@ impl App {
             Update::Camera(on) => window.set_camera_on(on),
             Update::VideoAsked(asked) => window.set_video_asked(asked),
             Update::CallPictures => self.show_call_pictures(),
+            Update::MicrophoneSilent(silent) => window.set_microphone_silent(silent),
             Update::Recording(on) => window.set_call_recording(on),
             Update::RecordingSaved(path) => {
                 window.set_notice(format!("Recording saved: {}", path.display()).into());
@@ -755,6 +759,7 @@ fn arrange_demo(window: &MainWindow, app: &Shared) {
     app.borrow_mut().preferences = chosen;
     window.set_section(match argument("--section").as_deref() {
         Some("appearance") => Section::Appearance,
+        Some("sounds") => Section::Sounds,
         Some("privacy") => Section::Privacy,
         Some("storage") => Section::Storage,
         Some("about") => Section::About,
@@ -869,6 +874,7 @@ fn connect_callbacks(window: &MainWindow, app: &Shared) {
     let a = app.clone();
     window.on_answer(move |video| a.borrow().command(Command::Answer { video }));
     calls::connect(window, app);
+    sounds::connect(window, app);
     let a = app.clone();
     window.on_hang_up(move || a.borrow().command(Command::HangUp));
     let a = app.clone();
@@ -981,6 +987,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         caller: String::new(),
         call_started: None,
         call_clock: slint::Timer::default(),
+        sounds: sounds::Sounds::default(),
     }));
     connect_callbacks(&window, &app);
     window.set_recordings_folder(calls::recordings_folder().display().to_string().into());

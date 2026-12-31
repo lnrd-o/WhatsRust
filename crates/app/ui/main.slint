@@ -48,6 +48,9 @@ export component MainWindow inherits Window {
         show-online: true,
         share-typing: true,
         noise: 1,
+        message-sound: 1,
+        ringtone: 1,
+        volume: 1,
     };
     in property <[ThemeCard]> themes;
     // The first is the theme's own.
@@ -79,6 +82,13 @@ export component MainWindow inherits Window {
     in property <bool> can-call;
     in property <bool> call-asks-video;
     in property <bool> video-asked;
+    in property <bool> microphone-silent;
+    in property <[string]> message-sounds;
+    in property <[string]> ringtones;
+    in property <string> message-file;
+    in property <string> ringtone-file;
+    callback play-sound(bool);
+    callback pick-sound(bool);
     in property <bool> camera-on;
     in property <bool> call-recording;
     in property <string> call-time;
@@ -385,6 +395,7 @@ export component MainWindow inherits Window {
                 phase: root.call-phase;
                 asks-for-video: root.call-asks-video;
                 video-asked: root.video-asked;
+                microphone-silent: root.microphone-silent;
                 time: root.call-time;
                 muted: root.muted;
                 camera-on: root.camera-on;
@@ -432,6 +443,12 @@ export component MainWindow inherits Window {
                 version: root.version;
                 storage-used: root.storage-used;
                 data-folder: root.data-folder;
+                message-sounds: root.message-sounds;
+                ringtones: root.ringtones;
+                message-file: root.message-file;
+                ringtone-file: root.ringtone-file;
+                play-sound(ringtone) => { root.play-sound(ringtone); }
+                pick-sound(ringtone) => { root.pick-sound(ringtone); }
                 changed-preferences => { root.preferences-changed(); }
                 clear-storage => { root.clear-storage(); }
                 unlink => { root.unlink(); }

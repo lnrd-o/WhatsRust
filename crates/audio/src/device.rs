@@ -16,8 +16,9 @@ const BLOCK: usize = RATE as usize * 60 / 1000;
 /// What a call does with microphone sound before sending it.
 pub struct Processing {
     pub noise: Arc<NoiseControl>,
-    /// Sees every finished block. Runs on the audio thread, so it must not wait.
-    pub heard: Box<dyn Fn(&[i16]) + Send>,
+    /// Sees every finished block, and whether the device gave any signal at all: a
+    /// muted one gives only zeros. Runs on the audio thread, so it must not wait.
+    pub heard: Box<dyn Fn(&[i16], bool) + Send>,
 }
 
 pub fn microphones() -> Result<Vec<String>, Error> {
@@ -121,7 +122,8 @@ where
     let rate = if processing.is_some() { FINE_RATE } else { RATE };
     let mut resampler = Resampler::new(config.sample_rate, rate);
     let mut cleaning = processing.map(|processing| (Cleaner::new(), processing));
-    let (mut mono, mut fine, mut pending) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut mono, mut fine, mut pending) = (Vec::<i16>::new(), Vec::new(), Vec::new());
+    let mut signal = false;
     Ok(device.build_input_stream(
         config,
         move |data: &[T], _| {
@@ -130,6 +132,7 @@ where
                 let sum: i32 = frame.iter().map(|&s| i32::from(i16::from_sample(s))).sum();
                 (sum / channels as i32) as i16
             }));
+            signal |= mono.iter().any(|&sample| sample != 0);
             if let Some((cleaner, processing)) = &mut cleaning {
                 fine.clear();
                 resampler.push(&mono, &mut fine);
@@ -140,8 +143,9 @@ where
             while pending.len() >= BLOCK {
                 let block: Vec<i16> = pending.drain(..BLOCK).collect();
                 if let Some((_, processing)) = &cleaning {
-                    (processing.heard)(&block);
+                    (processing.heard)(&block, signal);
                 }
+                signal = false;
                 // Never wait here: dropping a block beats stalling the device.
                 let _ = sender.try_send(block);
             }

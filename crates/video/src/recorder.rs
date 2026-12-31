@@ -2,8 +2,8 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,20 +17,38 @@ pub const BLOCK: usize = 960;
 const BLOCK_TIME: i64 = 600_000;
 const RATE: u32 = 48_000;
 const CANVAS: (usize, usize) = (1280, 720);
+/// Nothing is written this long, to see whether there is video from the start.
+const GRACE: Duration = Duration::from_millis(300);
 /// Most of the other side's audio kept waiting, so that the voices stay in step.
 const WAITING: usize = BLOCK * 6;
 
 enum Input {
     Mine(Vec<i16>),
     Theirs(Vec<i16>),
-    MyPicture(Option<Frame>),
-    TheirPicture(Option<Frame>),
+}
+
+/// Only the newest pictures matter, so they never queue up in front of the sound.
+#[derive(Clone, Default)]
+struct Pictures {
+    mine: Option<Arc<Frame>>,
+    theirs: Option<Arc<Frame>>,
+}
+
+impl Pictures {
+    fn any(&self) -> bool {
+        self.mine.is_some() || self.theirs.is_some()
+    }
+}
+
+fn lock(pictures: &Mutex<Pictures>) -> MutexGuard<'_, Pictures> {
+    pictures.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Records until dropped. The file is complete shortly after that.
 #[derive(Clone)]
 pub struct Recorder {
     input: SyncSender<Input>,
+    pictures: Arc<Mutex<Pictures>>,
     path: PathBuf,
 }
 
@@ -54,15 +72,17 @@ impl Recorder {
         path: PathBuf,
         ended: impl Fn(Result<PathBuf, Error>) + Send + 'static,
     ) -> Result<Self, Error> {
-        let (input, inputs) = sync_channel(128);
+        let (input, inputs) = sync_channel(1024);
         let (ready, started) = sync_channel(1);
         let first = path.clone();
+        let pictures = Arc::<Mutex<Pictures>>::default();
+        let shown = pictures.clone();
         *open_count() += 1;
         thread::spawn(move || {
             match File::create(&first, false) {
                 Ok(file) => {
                     let _ = ready.send(Ok(()));
-                    if let Err(error) = record(file, first, &inputs, &ended) {
+                    if let Err(error) = record(file, first, &inputs, &shown, &ended) {
                         ended(Err(error));
                     }
                 }
@@ -74,7 +94,7 @@ impl Recorder {
             CLOSED.notify_all();
         });
         started.recv()??;
-        Ok(Self { input, path })
+        Ok(Self { input, pictures, path })
     }
 
     pub fn path(&self) -> &Path {
@@ -92,11 +112,11 @@ impl Recorder {
 
     /// `None` once the camera is off.
     pub fn my_picture(&self, frame: Option<Frame>) {
-        let _ = self.input.try_send(Input::MyPicture(frame));
+        lock(&self.pictures).mine = frame.map(Arc::new);
     }
 
     pub fn their_picture(&self, frame: Option<Frame>) {
-        let _ = self.input.try_send(Input::TheirPicture(frame));
+        lock(&self.pictures).theirs = frame.map(Arc::new);
     }
 }
 
@@ -104,48 +124,73 @@ fn record(
     mut file: File,
     mut path: PathBuf,
     inputs: &Receiver<Input>,
+    pictures: &Mutex<Pictures>,
     ended: &impl Fn(Result<PathBuf, Error>),
 ) -> Result<(), Error> {
     let (mut mine, mut theirs) = (VecDeque::<i16>::new(), VecDeque::<i16>::new());
-    let (mut my_picture, mut their_picture) = (None, None);
     let mut started = Instant::now();
     let mut part = 1;
-    loop {
-        let input = match inputs.recv_timeout(Duration::from_millis(100)) {
+    let mut open = true;
+    while open {
+        // Take in everything that waits first. When the computer is busy, sound that
+        // is merely late must not be mistaken for silence.
+        let mut next = match inputs.recv_timeout(Duration::from_millis(100)) {
             Ok(input) => Some(input),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        match input {
-            Some(Input::Mine(samples)) => mine.extend(samples),
-            Some(Input::Theirs(samples)) => {
-                theirs.extend(samples);
-                let extra = theirs.len().saturating_sub(WAITING);
-                theirs.drain(..extra);
+        let mut microphone_works = false;
+        while let Some(input) = next.take() {
+            match input {
+                Input::Mine(samples) => {
+                    mine.extend(samples);
+                    microphone_works = true;
+                }
+                Input::Theirs(samples) => theirs.extend(samples),
             }
-            Some(Input::MyPicture(frame)) => my_picture = frame,
-            Some(Input::TheirPicture(frame)) => their_picture = frame,
-            None => {}
+            match inputs.try_recv() {
+                Ok(input) => next = Some(input),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => open = false,
+            }
         }
+        let extra = theirs.len().saturating_sub(mine.len() + WAITING);
+        theirs.drain(..extra);
+
         // A file's streams are fixed when it is made, so video needs a new one.
-        if !file.has_video && (my_picture.is_some() || their_picture.is_some()) {
-            part += 1;
-            let next = numbered(&path, part);
-            file.finish()?;
-            ended(Ok(std::mem::replace(&mut path, next)));
+        if !file.has_video && lock(pictures).any() {
+            if file.time == 0 {
+                // Nothing is in it yet, so start the same file again.
+                drop(file);
+            } else {
+                part += 1;
+                let next = numbered(&path, part);
+                file.finish()?;
+                ended(Ok(std::mem::replace(&mut path, next)));
+            }
             file = File::create(&path, true)?;
             started = Instant::now();
         }
-        // The microphone sets the pace. If it goes quiet, the clock takes over.
-        loop {
-            let late = started.elapsed().as_nanos() as i64 / 100 - file.time;
-            if mine.len() < BLOCK && late < 5 * BLOCK_TIME {
-                break;
-            }
+        if open && !file.has_video && file.time == 0 && started.elapsed() < GRACE {
+            continue;
+        }
+        let mut write = |file: &mut File, mine: &mut VecDeque<i16>, with_picture: bool| {
             let take = |from: &mut VecDeque<i16>| from.pop_front().unwrap_or(0);
             let mixed: Vec<i16> =
-                (0..BLOCK).map(|_| take(&mut mine).saturating_add(take(&mut theirs))).collect();
-            file.write(&mixed, my_picture.as_ref(), their_picture.as_ref())?;
+                (0..BLOCK).map(|_| take(mine).saturating_add(take(&mut theirs))).collect();
+            let shown = if with_picture { Some(lock(pictures).clone()) } else { None };
+            file.write(&mixed, shown.as_ref())
+        };
+        // The microphone sets the pace.
+        while mine.len() >= BLOCK {
+            // Sound comes first: a computer that falls behind skips pictures.
+            let behind = mine.len() >= BLOCK * 4;
+            write(&mut file, &mut mine, !behind)?;
+        }
+        // If the microphone goes quiet, the clock takes over, a block at a time.
+        let late = started.elapsed().as_nanos() as i64 / 100 - file.time;
+        if !microphone_works && late >= 5 * BLOCK_TIME {
+            write(&mut file, &mut mine, true)?;
         }
     }
     file.finish()?;
@@ -209,13 +254,8 @@ impl File {
         }
     }
 
-    /// Adds 60 ms of sound, and one picture if this file has video.
-    fn write(
-        &mut self,
-        sound: &[i16],
-        mine: Option<&Frame>,
-        theirs: Option<&Frame>,
-    ) -> Result<(), Error> {
+    /// Adds 60 ms of sound, and one picture if given and this file has video.
+    fn write(&mut self, sound: &[i16], pictures: Option<&Pictures>) -> Result<(), Error> {
         let mut bytes = Vec::with_capacity(sound.len() * 6);
         for &sample in sound {
             // Three steps up to 48 kHz.
@@ -229,10 +269,10 @@ impl File {
         let audio = media::sample(&bytes, self.time, BLOCK_TIME)?;
         // SAFETY: the samples outlive their calls.
         unsafe { self.writer.WriteSample(self.audio, &audio)? };
-        if self.has_video {
+        if let Some(pictures) = pictures.filter(|_| self.has_video) {
             let (width, height) = CANVAS;
             let mut canvas = Frame::black(width, height);
-            match (theirs, mine) {
+            match (pictures.theirs.as_deref(), pictures.mine.as_deref()) {
                 (Some(theirs), mine) => {
                     canvas.draw(theirs, (0, 0, width, height));
                     if let Some(mine) = mine {
@@ -253,7 +293,7 @@ impl File {
     fn finish(mut self) -> Result<(), Error> {
         // An MP4 with nothing in it cannot be closed.
         if self.time == 0 {
-            self.write(&[0; BLOCK], None, None)?;
+            self.write(&[0; BLOCK], Some(&Pictures::default()))?;
         }
         // SAFETY: no pointers are passed.
         unsafe { Ok(self.writer.Finalize()?) }
@@ -267,6 +307,109 @@ mod tests {
     use super::*;
 
     /// Reads a file back: seconds of sound, its loudest sample, and pictures.
+    #[test]
+    #[ignore = "set RECORDING to an MP4 file to hear about its sound"]
+    fn measures_a_recording() {
+        let sound = crate::read_sound(Path::new(&std::env::var("RECORDING").unwrap()), 600).unwrap();
+        let second = (sound.rate * sound.channels) as usize;
+        let loudest = |part: &[i16]| part.iter().map(|s| s.saturating_abs()).max().unwrap_or(0);
+        let peaks: Vec<i16> = sound.samples.chunks(second).map(loudest).collect();
+        println!("loudest sample of each second: {peaks:?}");
+        let (_, _, pictures) = read_back(Path::new(&std::env::var("RECORDING").unwrap()));
+        let moved = |pair: &[Frame]| {
+            let bytes = pair[0].data.iter().zip(&pair[1].data).step_by(97);
+            bytes.filter(|(a, b)| a.abs_diff(**b) > 6).count()
+        };
+        let moves: Vec<usize> = pictures.windows(2).map(moved).collect();
+        println!("{} pictures, change between them: {moves:?}", pictures.len());
+    }
+
+    /// A computer that is too busy may lose pictures, never voices.
+    #[test]
+    fn a_busy_computer_does_not_lose_sound() {
+        let folder = std::env::temp_dir().join(format!("whatsrust-late-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("Call.mp4");
+        let recorder = Recorder::start(path.clone(), |file| drop(file.unwrap())).unwrap();
+        recorder.their_picture(Some(Frame::black(640, 480)));
+        recorder.mine(&[8_000; BLOCK]);
+        // Everything after a stall arrives at once.
+        thread::sleep(Duration::from_millis(150));
+        for _ in 0..99 {
+            recorder.mine(&[8_000; BLOCK]);
+            recorder.theirs(&[4_000; BLOCK]);
+        }
+        drop(recorder);
+        assert!(finish_recordings(Duration::from_secs(60)));
+        let sound = crate::read_sound(&path, 60).unwrap();
+        let blocks = sound.samples.len() / (BLOCK * 3) / sound.channels as usize;
+        assert!((99..=103).contains(&blocks), "{blocks}");
+        let quiet = sound.samples.iter().skip(BLOCK * 12).filter(|s| **s < 10_000).count();
+        assert!(quiet < BLOCK * 6, "{quiet} samples are missing a voice");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Like a real video call: both cameras and both voices at full pace.
+    #[test]
+    fn both_voices_are_heard_in_a_video_call() {
+        let folder = std::env::temp_dir().join(format!("whatsrust-busy-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("Call.mp4");
+        let recorder = Recorder::start(path.clone(), |file| drop(file.unwrap())).unwrap();
+        let mut picture = Frame::black(640, 480);
+        for (index, byte) in picture.data.iter_mut().enumerate() {
+            *byte = (index * 7919 % 251) as u8;
+        }
+        let started = Instant::now();
+        // One second of my voice, one of theirs, then one of both.
+        for step in 0..50_u32 {
+            let (mine, theirs) = match step / 17 {
+                0 => (8_000, 0),
+                1 => (0, 4_000),
+                _ => (8_000, 4_000),
+            };
+            recorder.my_picture(Some(picture.clone()));
+            recorder.their_picture(Some(picture.clone()));
+            recorder.mine(&[mine; BLOCK]);
+            recorder.theirs(&[theirs; BLOCK]);
+            let next = started + Duration::from_millis(60) * (step + 1);
+            thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+        drop(recorder);
+        assert!(finish_recordings(Duration::from_secs(30)));
+        let sound = crate::read_sound(&path, 60).unwrap();
+        let half = (sound.rate * sound.channels / 2) as usize;
+        let middle: Vec<i16> = sound.samples.chunks_exact(half).map(|part| part[half / 2]).collect();
+        println!("took {:?}, levels {middle:?}", started.elapsed());
+        assert!((7_000..9_000).contains(&middle[0]), "{middle:?}");
+        assert!((3_000..5_000).contains(&middle[2]), "{middle:?}");
+        assert!((11_000..13_000).contains(&middle[4]), "{middle:?}");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn video_from_the_start_makes_one_file() {
+        let folder = std::env::temp_dir().join(format!("whatsrust-one-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (ended, files) = channel();
+        let path = folder.join("Call.mp4");
+        let recorder = Recorder::start(path.clone(), move |file| ended.send(file).unwrap()).unwrap();
+        recorder.mine(&[8_000; BLOCK]);
+        thread::sleep(Duration::from_millis(80));
+        for _ in 0..12 {
+            recorder.their_picture(Some(Frame::black(320, 240)));
+            recorder.mine(&[8_000; BLOCK]);
+            thread::sleep(Duration::from_millis(60));
+        }
+        drop(recorder);
+        let files: Vec<PathBuf> = files.iter().map(Result::unwrap).collect();
+        assert_eq!(files, [path]);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        let (seconds, peak, pictures) = read_back(&files[0]);
+        assert!(seconds > 0.6 && peak > 7_000 && pictures.len() >= 5, "{seconds} {peak} {}", pictures.len());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
     fn read_back(path: &Path) -> (f64, i16, Vec<Frame>) {
         media::begin().unwrap();
         // SAFETY: every reference outlives its call.
@@ -342,7 +485,8 @@ mod tests {
         for _ in 0..25 {
             recorder.their_picture(Some(bright.clone()));
             recorder.mine(&[0; BLOCK]);
-            thread::sleep(pace);
+            // Real pace, because a recorder that falls behind skips pictures.
+            thread::sleep(Duration::from_millis(60));
         }
         drop(recorder);
         assert!(finish_recordings(Duration::from_secs(20)));
@@ -357,7 +501,7 @@ mod tests {
         let (seconds, peak, pictures) = read_back(&files[1]);
         assert!((1.4..1.8).contains(&seconds), "{seconds}");
         assert!(peak < 200, "silence stays silent: {peak}");
-        assert!((23..=27).contains(&pictures.len()), "{}", pictures.len());
+        assert!((15..=27).contains(&pictures.len()), "{}", pictures.len());
         let last = pictures.last().unwrap();
         let middle = last.data[360 * CANVAS.0 + 640];
         let edge = last.data[360 * CANVAS.0 + 20];

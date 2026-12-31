@@ -13,7 +13,7 @@ use whatsrust_audio::{Noise, NoiseControl, Playback, Processing};
 use whatsrust_store::Call;
 use whatsrust_video::Recorder;
 
-use crate::video::{CameraFeed, CameraRun, PeerVideo, Tap, start_camera, watch_peer};
+use crate::video::{CameraFeed, CameraRun, News, PeerVideo, Tap, start_camera, watch_peer};
 use crate::{AnyError, Context, Update};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,7 +168,12 @@ impl Calls {
 
     fn line(&self, context: &Context, peer: &str, outgoing: bool, video: bool) -> Box<Line> {
         let announcing = context.clone();
-        let tap = Tap::new(context.screen.clone(), move || announcing.emit(Update::CallPictures));
+        let tap = Tap::new(context.screen.clone(), move |news| {
+            announcing.emit(match news {
+                News::Pictures => Update::CallPictures,
+                News::MicrophoneSilent(silent) => Update::MicrophoneSilent(silent),
+            });
+        });
         // Drop anything a previous call left behind.
         context.screen.take();
         Box::new(Line {
@@ -273,7 +278,7 @@ impl Calls {
         let heard = tap.clone();
         let processing = Processing {
             noise: self.0.noise.clone(),
-            heard: Box::new(move |samples| heard.mine(samples)),
+            heard: Box::new(move |samples, signal| heard.mine(samples, signal)),
         };
         // Opening devices can take a second or more.
         let (microphone, playback, output) = tokio::task::spawn_blocking(move || {

@@ -13,6 +13,11 @@ export struct Preferences {
     share-typing: bool,
     // For calls: 0 off, 1 normal, 2 strong
     noise: int,
+    // 0 is off, then the built-in sounds, and last the user's own file
+    message-sound: int,
+    ringtone: int,
+    // 0 quiet, 1 normal, 2 loud
+    volume: int,
 }
 
 export struct ThemeCard {
@@ -34,7 +39,7 @@ export struct Me {
     has-picture: bool,
 }
 
-export enum Section { account, appearance, privacy, storage, about }
+export enum Section { account, appearance, sounds, privacy, storage, about }
 
 component SectionButton inherits Rectangle {
     in property <image> icon;
@@ -150,6 +155,13 @@ export component SettingsMenu inherits VerticalLayout {
         clicked => { root.section = Section.appearance; }
     }
     SectionButton {
+        icon: Icons.bell;
+        label: "Sounds";
+        detail: "Messages and calls";
+        current: root.section == Section.sounds;
+        clicked => { root.section = Section.sounds; }
+    }
+    SectionButton {
         icon: Icons.privacy;
         label: "Privacy";
         detail: "What others can see";
@@ -172,6 +184,43 @@ export component SettingsMenu inherits VerticalLayout {
     }
 }
 
+component SoundChoice inherits VerticalLayout {
+    in property <string> title;
+    in property <string> detail;
+    in property <[string]> names;
+    in property <int> current;
+    in property <string> own-file;
+    callback choose(int);
+    callback pick-file;
+    spacing: 12px;
+    SettingRow {
+        title: root.title;
+        detail: root.detail;
+        if root.current > 0: Chip { label: "Play"; clicked => { root.choose(root.current); } }
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 6px;
+        Chip { label: "Off"; current: root.current == 0; clicked => { root.choose(0); } }
+        for name[index] in root.names: Chip {
+            label: name;
+            current: root.current == index + 1;
+            clicked => { root.choose(index + 1); }
+        }
+        Chip {
+            label: root.own-file == "" ? "My own file…" : "Change file…";
+            current: root.current == root.names.length + 1;
+            clicked => { root.pick-file(); }
+        }
+    }
+    if root.current == root.names.length + 1: Text {
+        text: root.own-file;
+        color: Theme.muted;
+        font-size: 12px;
+        overflow: elide;
+    }
+}
+
 export component SettingsPage inherits Rectangle {
     in property <Section> section;
     in-out property <Preferences> preferences;
@@ -184,6 +233,12 @@ export component SettingsPage inherits Rectangle {
     property <length> card-width: (root.room - (root.columns - 1) * 14px) / root.columns;
     in property <string> storage-used;
     in property <string> data-folder;
+    in property <[string]> message-sounds;
+    in property <[string]> ringtones;
+    in property <string> message-file;
+    in property <string> ringtone-file;
+    callback play-sound(bool);
+    callback pick-sound(bool);
     callback changed-preferences;
     callback clear-storage;
     callback unlink;
@@ -194,7 +249,7 @@ export component SettingsPage inherits Rectangle {
             padding: 32px;
             spacing: 18px;
             Text {
-                text: root.section == Section.account ? "Account" : root.section == Section.appearance ? "Appearance" : root.section == Section.privacy ? "Privacy" : root.section == Section.storage ? "Storage" : "About";
+                text: root.section == Section.account ? "Account" : root.section == Section.appearance ? "Appearance" : root.section == Section.sounds ? "Sounds" : root.section == Section.privacy ? "Privacy" : root.section == Section.storage ? "Storage" : "About";
                 color: Theme.text;
                 font-size: 24px;
                 font-weight: 700;
@@ -311,6 +366,57 @@ export component SettingsPage inherits Rectangle {
                         clicked => { root.preferences.text-size = index; root.changed-preferences(); }
                     }
                 }
+            }
+            if root.section == Section.sounds: Card {
+                SoundChoice {
+                    title: "New message";
+                    detail: "Not played for muted chats, for the chat you are looking at, or during a call.";
+                    names: root.message-sounds;
+                    current: root.preferences.message-sound;
+                    own-file: root.message-file;
+                    choose(index) => {
+                        root.preferences.message-sound = index;
+                        root.changed-preferences();
+                        root.play-sound(false);
+                    }
+                    pick-file => { root.pick-sound(false); }
+                }
+            }
+            if root.section == Section.sounds: Card {
+                SoundChoice {
+                    title: "Incoming call";
+                    detail: "Repeats until you answer or decline.";
+                    names: root.ringtones;
+                    current: root.preferences.ringtone;
+                    own-file: root.ringtone-file;
+                    choose(index) => {
+                        root.preferences.ringtone = index;
+                        root.changed-preferences();
+                        root.play-sound(true);
+                    }
+                    pick-file => { root.pick-sound(true); }
+                }
+            }
+            if root.section == Section.sounds: Card {
+                SettingRow {
+                    title: "Volume";
+                    detail: "Relative to the Windows volume.";
+                    for name[index] in ["Quiet", "Normal", "Loud"]: Chip {
+                        label: name;
+                        current: root.preferences.volume == index;
+                        clicked => {
+                            root.preferences.volume = index;
+                            root.changed-preferences();
+                            root.play-sound(false);
+                        }
+                    }
+                }
+            }
+            if root.section == Section.sounds: Text {
+                text: "Your own file can be MP3, WAV, M4A or anything else Windows plays. Only the first 30 seconds are used. Sounds play while WhatsRust is open, also when minimised.";
+                color: Theme.muted;
+                font-size: 12px;
+                wrap: word-wrap;
             }
             if root.section == Section.privacy: Card {
                 SettingRow {

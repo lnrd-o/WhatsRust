@@ -7489,6 +7489,7 @@ dependencies = [
  "whatsrust-engine",
  "whatsrust-store",
  "whatsrust-video",
+ "windows",
  "winresource",
 ]
 

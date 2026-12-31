@@ -1,6 +1,6 @@
 //! Carries pictures between a call, the camera, the screen and a recording.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -13,6 +13,8 @@ use crate::AnyError;
 
 const FPS: u32 = 15;
 const BITS_PER_SECOND: u32 = 700_000;
+/// Blocks of 60 ms without any signal before the microphone counts as silent.
+const SILENT_BLOCKS: u32 = 50;
 /// Longest side of the pictures given to the window.
 const PEER_SIDE: usize = 960;
 const OWN_SIDE: usize = 320;
@@ -51,16 +53,25 @@ pub struct Tap {
     pub muted: AtomicBool,
     recorder: Mutex<Option<Recorder>>,
     screen: Arc<Screen>,
-    announce: Box<dyn Fn() + Send + Sync>,
+    announce: Box<dyn Fn(News) + Send + Sync>,
+    without_signal: AtomicU32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum News {
+    Pictures,
+    /// Whether the microphone gives nothing at all, as when Windows mutes it.
+    MicrophoneSilent(bool),
 }
 
 impl Tap {
-    pub fn new(screen: Arc<Screen>, announce: impl Fn() + Send + Sync + 'static) -> Self {
+    pub fn new(screen: Arc<Screen>, announce: impl Fn(News) + Send + Sync + 'static) -> Self {
         Self {
             muted: AtomicBool::new(false),
             recorder: Mutex::default(),
             screen,
             announce: Box::new(announce),
+            without_signal: AtomicU32::new(0),
         }
     }
 
@@ -77,7 +88,14 @@ impl Tap {
     }
 
     /// What nobody hears while muted is not recorded either.
-    pub fn mine(&self, samples: &[i16]) {
+    pub fn mine(&self, samples: &[i16], signal: bool) {
+        if signal {
+            if self.without_signal.swap(0, Ordering::Relaxed) >= SILENT_BLOCKS {
+                (self.announce)(News::MicrophoneSilent(false));
+            }
+        } else if self.without_signal.fetch_add(1, Ordering::Relaxed) + 1 == SILENT_BLOCKS {
+            (self.announce)(News::MicrophoneSilent(true));
+        }
         if let Some(recorder) = &*self.recorder() {
             if self.muted.load(Ordering::Relaxed) {
                 recorder.mine(&vec![0; samples.len()]);
@@ -96,7 +114,7 @@ impl Tap {
     fn my_picture(&self, frame: Option<whatsrust_video::Frame>) {
         let small = frame.as_ref().map(|frame| frame.to_rgb(OWN_SIDE));
         if self.screen.put(|pictures| pictures.mine = Some(small)) {
-            (self.announce)();
+            (self.announce)(News::Pictures);
         }
         if let Some(recorder) = &*self.recorder() {
             recorder.my_picture(frame);
@@ -106,7 +124,7 @@ impl Tap {
     pub fn their_picture(&self, frame: Option<whatsrust_video::Frame>) {
         let small = frame.as_ref().map(|frame| frame.to_rgb(PEER_SIDE));
         if self.screen.put(|pictures| pictures.peer = Some(small)) {
-            (self.announce)();
+            (self.announce)(News::Pictures);
         }
         if let Some(recorder) = &*self.recorder() {
             recorder.their_picture(frame);
@@ -277,7 +295,7 @@ mod tests {
     fn peer_video_waits_for_a_keyframe_and_reaches_the_screen() {
         let screen = Arc::new(Screen::default());
         let (told, tells) = std::sync::mpsc::channel();
-        let tap = Arc::new(Tap::new(screen.clone(), move || told.send(()).unwrap()));
+        let tap = Arc::new(Tap::new(screen.clone(), move |_| told.send(()).unwrap()));
         let (asked, asks) = std::sync::mpsc::channel();
         let peer = watch_peer(tap, move || asked.send(()).unwrap());
         let mut encoder = Encoder::new((640, 480), 15, 500_000).unwrap();
@@ -305,6 +323,46 @@ mod tests {
         tells.recv_timeout(wait).expect("a picture");
         let shown = screen.take().peer.unwrap().unwrap();
         assert_eq!((shown.width, shown.height), (480, 640), "turned upright");
+    }
+
+    fn quiet_tap() -> (Tap, std::sync::mpsc::Receiver<News>) {
+        let (told, news) = std::sync::mpsc::channel();
+        (Tap::new(Arc::default(), move |item| told.send(item).unwrap()), news)
+    }
+
+    #[test]
+    fn a_microphone_without_signal_is_reported_once_until_it_returns() {
+        let (tap, news) = quiet_tap();
+        (0..SILENT_BLOCKS * 3).for_each(|_| tap.mine(&[0; 960], false));
+        tap.mine(&[0; 960], true);
+        tap.mine(&[0; 960], true);
+        let news: Vec<News> = news.try_iter().collect();
+        assert_eq!(news, [News::MicrophoneSilent(true), News::MicrophoneSilent(false)]);
+    }
+
+    #[test]
+    fn a_recording_holds_both_sides_but_not_what_was_said_while_muted() {
+        let path = std::env::temp_dir().join(format!("whatsrust-tap-{}.mp4", std::process::id()));
+        let (tap, _news) = quiet_tap();
+        tap.record(Some(Recorder::start(path.clone(), |file| drop(file.unwrap())).unwrap()));
+        let started = Instant::now();
+        for step in 0..51_u32 {
+            let (mine, theirs) = if step / 17 == 1 { (0, 4_000) } else { (8_000, 0) };
+            tap.muted.store(step / 17 == 2, Ordering::Relaxed);
+            tap.mine(&[mine; 960], true);
+            tap.theirs(&[theirs; 960]);
+            let next = started + Duration::from_millis(60) * (step + 1);
+            thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+        tap.record(None);
+        assert!(whatsrust_video::finish_recordings(Duration::from_secs(20)));
+        let sound = whatsrust_video::read_sound(&path, 60).unwrap();
+        let half = (sound.rate * sound.channels / 2) as usize;
+        let level = |part: usize| sound.samples[half * part + half / 2];
+        assert!((7_000..9_000).contains(&level(0)), "mine: {}", level(0));
+        assert!((3_000..5_000).contains(&level(2)), "theirs: {}", level(2));
+        assert!(level(4).abs() < 100, "muted: {}", level(4));
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

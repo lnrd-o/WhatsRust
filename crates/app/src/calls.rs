@@ -70,6 +70,7 @@ impl App {
             window.set_muted(false);
             window.set_camera_on(false);
             window.set_video_asked(false);
+            window.set_microphone_silent(false);
             window.set_call_recording(false);
             window.set_has_peer_picture(false);
             window.set_has_own_picture(false);
@@ -80,6 +81,7 @@ impl App {
             self.call_started = None;
             self.call_clock.stop();
         }
+        self.ring(phase);
         if phase == CallPhase::Ended {
             return window.set_call_phase("".into());
         }
@@ -154,7 +156,7 @@ impl App {
         self.command(Command::Record(path));
     }
 
-    fn device(&self, kind: &str) -> Option<String> {
+    pub fn device(&self, kind: &str) -> Option<String> {
         let saved = self.store().setting(kind).ok().flatten();
         saved.filter(|name| !name.is_empty())
     }
