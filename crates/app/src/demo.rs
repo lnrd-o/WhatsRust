@@ -1,7 +1,9 @@
 //! Invented chats for running the UI without an account (`whatsrust --demo`).
 
-use whatsrust_store::{Delivery, Kind, Message, Result, Store};
+use whatsrust_store::{Call, Delivery, Kind, Message, Result, Store};
 use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
+
+use crate::{MainWindow, view};
 
 /// Generated landscapes that stand in for profile pictures.
 pub fn pictures() -> Vec<(&'static str, Image)> {
@@ -76,6 +78,16 @@ pub fn fill(store: &mut Store, now: i64) -> Result<()> {
             Message::text("status@broadcast", "demo-status", tomasz, false, now - 900, "First snow!");
         store.insert_message(&status, false)?;
 
+        for (peer, outgoing, video, ago, duration_secs) in [
+            (marisol, false, true, 1_200, Some(745)),
+            (tomasz, true, false, 5_400, Some(62)),
+            (priya, false, false, 9_000, None),
+            (tomasz, true, true, 100_000, None),
+        ] {
+            let (peer, started) = (peer.into(), now - ago);
+            store.add_call(&Call { peer, outgoing, video, started, duration_secs, recording: None })?;
+        }
+
         // A long history makes paging and memory use measurable.
         for index in 0..5000 {
             let message = Message::text(
@@ -90,4 +102,24 @@ pub fn fill(store: &mut Store, now: i64) -> Result<()> {
         }
         Ok(())
     })
+}
+
+/// Fills the call screen for a snapshot. `--phase ringing` shows an incoming call.
+pub fn show_call(window: &MainWindow) {
+    let given = |name: &str| std::env::args().any(|arg| arg == name);
+    let face = landscape([236, 170, 120], [70, 84, 120]);
+    window.set_caller(view::person("demo-1@s.whatsapp.net", "Marisol Vega", Some(face)));
+    window.set_call_asks_video(true);
+    window.set_call_time("4:05".into());
+    window.set_call_phase(if given("--ringing") { "ringing" } else { "connected" }.into());
+    window.set_video_asked(given("--asked"));
+    window.set_call_small(given("--small"));
+    if given("--video") {
+        window.set_peer_picture(landscape([150, 200, 220], [60, 104, 84]));
+        window.set_has_peer_picture(true);
+        window.set_own_picture(landscape([240, 210, 160], [150, 80, 60]));
+        window.set_has_own_picture(true);
+        window.set_camera_on(true);
+        window.set_call_recording(true);
+    }
 }

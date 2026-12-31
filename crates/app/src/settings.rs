@@ -15,6 +15,7 @@ impl Preferences {
             send_receipts: true,
             show_online: true,
             share_typing: true,
+            noise: 1,
         }
     }
 }
@@ -42,6 +43,7 @@ pub fn load(store: &Store) -> Result<Preferences> {
         send_receipts: flag("send_receipts", initial.send_receipts)?,
         show_online: flag("show_online", initial.show_online)?,
         share_typing: flag("share_typing", initial.share_typing)?,
+        noise: choice("noise", 3, initial.noise)?,
     })
 }
 
@@ -54,7 +56,8 @@ pub fn save(store: &mut Store, preferences: &Preferences) -> Result<()> {
         store.set_setting("text_size", &preferences.text_size.to_string())?;
         store.set_setting("send_receipts", flag(preferences.send_receipts))?;
         store.set_setting("show_online", flag(preferences.show_online))?;
-        store.set_setting("share_typing", flag(preferences.share_typing))
+        store.set_setting("share_typing", flag(preferences.share_typing))?;
+        store.set_setting("noise", &preferences.noise.to_string())
     })
 }
 
@@ -84,6 +87,7 @@ mod tests {
             send_receipts: false,
             show_online: false,
             share_typing: false,
+            noise: 2,
         };
         save(&mut store, &changed).unwrap();
         assert_eq!(load(&store).unwrap(), changed);

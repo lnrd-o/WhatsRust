@@ -40,6 +40,17 @@ you signed in: anyone who copies it may be able to use your account. The
 databases are not encrypted. `session.log` notes when and why WhatsApp ended a
 login, without message content or phone numbers.
 
+## Calls
+
+One-to-one voice and video calls, with a history page that keeps calls made or
+received here. The microphone can be cleaned of background noise (off, normal or
+strong), and you can choose the microphone, speaker and camera.
+
+You can record a call to an MP4 in `Videos\WhatsRust calls`. Recording never
+starts by itself. **The other person is not told by the app: get their agreement
+first.** In many places recording without it is illegal. Recordings are not
+encrypted. While you are muted, your side is recorded as silence.
+
 ## Status
 
 Tried on a live account: linking, history, reconnecting after a restart, and
@@ -47,7 +58,7 @@ profile pictures.
 
 Written, not yet tried against a live account: sending, receipts, reactions,
 presence and typing, sending and opening media, voice notes, viewing status
-posts, one-to-one voice calls, unlinking.
+posts, voice and video calls, call recording, unlinking.
 
 If the login ends, WhatsRust shows a new QR code by itself. Linking a different
 number keeps each number's chats in a separate file.
@@ -56,15 +67,16 @@ Settings cover 12 themes, accent colour, chat backdrop, text size, read receipts
 online status, typing status and downloaded files. They are saved in `chats.db`
 and apply to this computer only.
 
-Not built yet: posting status, video and group calls, call history, replying to
-a specific message, sticker picker, changing your own name or photo,
+Not built yet: posting status, group calls, background blur, replying to a
+specific message, sticker picker, changing your own name or photo,
 notifications, tray icon, installer.
 
 ## Layout
 
 - `crates/store`: chat database
 - `crates/engine`: network session, media transfer, calls
-- `crates/audio`: microphone, speaker, voice-note files
+- `crates/audio`: microphone, speaker, noise control, voice-note files
+- `crates/video`: camera, H.264 through Windows' own codecs, call recorder
 - `crates/app`: Slint window
 
 ## License

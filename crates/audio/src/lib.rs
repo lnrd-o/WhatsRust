@@ -2,9 +2,13 @@
 //! use, so an idle app holds no audio resources.
 
 mod device;
+mod noise;
 mod voice;
 
-pub use device::{Playback, capture, play};
+pub use device::{
+    Playback, Processing, capture, capture_call, microphones, play, play_on, speakers,
+};
+pub use noise::{Noise, NoiseControl};
 pub use voice::{VoiceNote, decode, encode};
 
 /// Rate used for calls and voice notes, always mono.

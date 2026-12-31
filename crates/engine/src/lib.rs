@@ -6,16 +6,20 @@ pub mod convert;
 pub mod media;
 pub mod pictures;
 mod session;
+mod video;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-pub use calls::CallPhase;
+pub use calls::{CallPhase, CallSetup};
 use calls::Calls;
 use convert::{Change, Envelope, change_from};
 use whatsrust_store::{Delivery, Kind, Message, Store};
 use tokio::sync::mpsc;
+pub use video::Screen;
+pub use whatsrust_audio::Noise;
+pub use whatsrust_video::{Rgb, finish_recordings};
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::wacore::types::events::LazyHistorySync;
 use whatsapp_rust::wacore::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
@@ -37,8 +41,12 @@ pub enum Command {
     SendFile { chat: String, file: media::Outgoing },
     /// Send a failed text message again.
     Retry { chat: String, id: String },
-    Dial { chat: String },
-    Answer,
+    Dial { chat: String, video: bool },
+    Answer { video: bool },
+    Camera(bool),
+    /// Start recording the call to this file, or stop.
+    Record(Option<PathBuf>),
+    CallSetup(CallSetup),
     HangUp,
     Mute(bool),
     /// Download an attachment if needed, then report where it is.
@@ -81,7 +89,17 @@ pub enum Update {
     PictureChanged { jid: String },
     /// Who this device is linked to. `name` is empty until the phone shares it.
     Me { jid: String, name: String },
-    Call { peer: String, phase: CallPhase },
+    /// `video` says whether an incoming call asks for it.
+    Call { peer: String, phase: CallPhase, video: bool },
+    /// Whether our camera is on.
+    Camera(bool),
+    /// The other side asks to add video, or no longer does.
+    VideoAsked(bool),
+    /// New pictures wait in [`Engine::screen`].
+    CallPictures,
+    Recording(bool),
+    RecordingSaved(PathBuf),
+    CallsChanged,
     AttachmentReady { kind: Kind, path: PathBuf },
     Activity { chat: String, sender: String, activity: Activity },
     Presence { contact: String, online: bool, last_seen: Option<i64> },
@@ -97,6 +115,8 @@ pub struct Engine {
     pub media: PathBuf,
     /// Folder of profile pictures; see [`pictures::path`].
     pub pictures: PathBuf,
+    /// What the cameras of a video call show.
+    pub screen: Arc<Screen>,
 }
 
 #[derive(Clone)]
@@ -108,6 +128,7 @@ struct Context {
     pictures: PathBuf,
     wanted: mpsc::UnboundedSender<pictures::Wanted>,
     calls: Calls,
+    screen: Arc<Screen>,
 }
 
 impl Context {
@@ -126,7 +147,7 @@ impl Context {
     }
 
     fn call(&self, peer: &str, phase: CallPhase) {
-        self.emit(Update::Call { peer: peer.to_owned(), phase });
+        self.emit(Update::Call { peer: peer.to_owned(), phase, video: false });
     }
 
     fn check<T>(&self, action: &str, result: whatsrust_store::Result<T>) -> Option<T> {
@@ -162,11 +183,13 @@ pub async fn start(data_dir: &Path) -> Result<Engine, AnyError> {
         pictures: faces.clone(),
         wanted,
         calls: Calls::default(),
+        screen: Arc::default(),
     };
+    let screen = context.screen.clone();
     let database = session::open(&session_path(data_dir)).await?;
     let bot = session::build(&context, &database).await?;
     tokio::spawn(session::supervise(context, database, bot, command_rx, wanted_rx));
-    Ok(Engine { commands, updates, store, media: cache, pictures: faces })
+    Ok(Engine { commands, updates, store, media: cache, pictures: faces, screen })
 }
 
 async fn handle_event(context: &Context, event: &Event, client: &Client) {
@@ -392,6 +415,10 @@ async fn run_commands(
         if matches!(command, Command::Logout) {
             return true;
         }
+        if let Command::CallSetup(setup) = command {
+            context.calls.configure(setup);
+            continue;
+        }
         if let Err(error) = run_command(context, client, command).await {
             log::warn!("command failed: {error}");
             context.emit(Update::Failed(error.to_string()));
@@ -511,24 +538,33 @@ async fn run_command(
             let jid: Jid = chat.parse()?;
             send_text(context, client, &chat, &jid, MessageId::new(&id)?, message.text).await?;
         }
-        Command::Dial { chat } => {
+        Command::Dial { chat, video } => {
             let (context, client) = (context.clone(), client.clone());
             tokio::spawn(async move {
-                if let Err(error) = context.calls.dial(&context, &client, chat).await {
+                if let Err(error) = context.calls.dial(&context, &client, chat, video).await {
                     context.emit(Update::Failed(format!("Could not call: {error}")));
                 }
             });
         }
-        Command::Answer => {
+        Command::Answer { video } => {
             let (context, client) = (context.clone(), client.clone());
             tokio::spawn(async move {
-                if let Err(error) = context.calls.answer(&context, &client).await {
+                if let Err(error) = context.calls.answer(&context, &client, video).await {
                     context.emit(Update::Failed(format!("Could not answer: {error}")));
                 }
             });
         }
         Command::HangUp => context.calls.hang_up(context, client).await?,
         Command::Mute(muted) => context.calls.mute(muted).await?,
+        Command::Camera(on) => {
+            let context = context.clone();
+            tokio::spawn(async move {
+                if let Err(error) = context.calls.camera(&context, on).await {
+                    context.emit(Update::Failed(format!("Could not change the camera: {error}")));
+                }
+            });
+        }
+        Command::Record(path) => context.calls.record(context, path)?,
         Command::SendFile { chat, file } => {
             let (context, client) = (context.clone(), client.clone());
             // Uploads take a while; keep handling other commands meanwhile.
@@ -593,8 +629,8 @@ async fn run_command(
                 context.want_picture(jid, false);
             }
         }
-        // Ends the whole session, so `run_commands` hands it to the supervisor.
-        Command::Logout => {}
+        // `run_commands` deals with these itself.
+        Command::CallSetup(_) | Command::Logout => {}
     }
     Ok(())
 }

@@ -11,6 +11,7 @@ repository.workspace = true
 whatsrust-engine = { path = "../engine" }
 whatsrust-store = { path = "../store" }
 whatsrust-audio = { path = "../audio" }
+whatsrust-video = { path = "../video" }
 async-channel = "2"
 open = "5"
 rfd = { version = "0.18", default-features = false }

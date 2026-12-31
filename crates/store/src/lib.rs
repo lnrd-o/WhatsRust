@@ -133,6 +133,20 @@ pub struct Picture {
     pub checked: i64,
 }
 
+/// One finished or missed call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Call {
+    pub peer: String,
+    pub outgoing: bool,
+    pub video: bool,
+    /// Unix seconds.
+    pub started: i64,
+    /// Absent when nobody answered.
+    pub duration_secs: Option<u32>,
+    /// Where the first part of its recording was saved.
+    pub recording: Option<String>,
+}
+
 /// Position of the oldest loaded message; pass it back to fetch older ones.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cursor {
@@ -194,6 +208,15 @@ CREATE TABLE IF NOT EXISTS pictures (
     picture_id TEXT,
     checked INTEGER NOT NULL
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS calls (
+    id INTEGER PRIMARY KEY,
+    peer TEXT NOT NULL,
+    outgoing INTEGER NOT NULL,
+    video INTEGER NOT NULL,
+    started INTEGER NOT NULL,
+    duration INTEGER,
+    recording TEXT
+);
 PRAGMA user_version = 1;
 ";
 
@@ -469,6 +492,45 @@ impl Store {
             .collect()
     }
 
+    pub fn add_call(&self, call: &Call) -> Result<()> {
+        self.db
+            .prepare_cached(
+                "INSERT INTO calls (peer, outgoing, video, started, duration, recording) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?
+            .execute(params![
+                call.peer, call.outgoing, call.video, call.started, call.duration_secs,
+                call.recording,
+            ])?;
+        Ok(())
+    }
+
+    /// Newest first.
+    pub fn calls(&self, limit: u32) -> Result<Vec<Call>> {
+        self.db
+            .prepare_cached(
+                "SELECT peer, outgoing, video, started, duration, recording FROM calls \
+                 ORDER BY started DESC, id DESC LIMIT ?1",
+            )?
+            .query_map([limit], |row| {
+                Ok(Call {
+                    peer: row.get(0)?,
+                    outgoing: row.get(1)?,
+                    video: row.get(2)?,
+                    started: row.get(3)?,
+                    duration_secs: row.get(4)?,
+                    recording: row.get(5)?,
+                })
+            })?
+            .collect()
+    }
+
+    /// Forgets every call. Recordings stay where they are.
+    pub fn clear_calls(&self) -> Result<()> {
+        self.db.execute("DELETE FROM calls", [])?;
+        Ok(())
+    }
+
     pub fn picture(&self, jid: &str) -> Result<Option<Picture>> {
         self.db
             .prepare_cached("SELECT picture_id, checked FROM pictures WHERE jid = ?1")?
@@ -567,6 +629,33 @@ mod tests {
 
     const ANA: &str = "10000000001@s.whatsapp.net";
     const ME: &str = "10000000009@s.whatsapp.net";
+
+    #[test]
+    fn calls_are_listed_newest_first_until_cleared() {
+        let store = Store::in_memory().unwrap();
+        let missed = Call {
+            peer: ANA.into(),
+            outgoing: false,
+            video: false,
+            started: 10,
+            duration_secs: None,
+            recording: None,
+        };
+        let answered = Call {
+            outgoing: true,
+            video: true,
+            started: 20,
+            duration_secs: Some(65),
+            recording: Some("a.mp4".into()),
+            ..missed.clone()
+        };
+        store.add_call(&answered).unwrap();
+        store.add_call(&missed).unwrap();
+        assert_eq!(store.calls(9).unwrap(), [answered.clone(), missed]);
+        assert_eq!(store.calls(1).unwrap(), [answered]);
+        store.clear_calls().unwrap();
+        assert!(store.calls(9).unwrap().is_empty());
+    }
 
     fn incoming(id: &str, ts: i64) -> Message {
         Message::text(ANA, id, ANA, false, ts, id)

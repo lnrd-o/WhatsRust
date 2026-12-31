@@ -3,11 +3,11 @@
 use std::error::Error;
 
 use whatsrust_engine::Activity;
-use whatsrust_store::{ChatSummary, Delivery, Kind, Message, Reaction};
+use whatsrust_store::{Call, ChatSummary, Delivery, Kind, Message, Reaction};
 use jiff::{Timestamp, tz::TimeZone};
 use slint::{Color, Image, Rgb8Pixel, SharedPixelBuffer};
 
-use crate::{ChatRow, MessageRow};
+use crate::{CallRow, ChatRow, MessageRow, Person};
 
 const TINTS: [(u8, u8, u8); 6] =
     [(154, 82, 52), (62, 104, 128), (112, 88, 140), (78, 112, 82), (146, 74, 98), (120, 100, 48)];
@@ -50,7 +50,10 @@ fn short_time(seconds: i64) -> String {
     }
 }
 
-fn length(seconds: u32) -> String {
+pub fn length(seconds: u32) -> String {
+    if seconds >= 3600 {
+        return format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60);
+    }
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
@@ -130,6 +133,61 @@ pub fn chat_row(
         online,
         active,
     }
+}
+
+pub fn person(jid: &str, name: &str, picture: Option<Image>) -> Person {
+    Person {
+        name: name.into(),
+        initials: initials(name).into(),
+        tint: tint(jid),
+        has_picture: picture.is_some(),
+        picture: picture.unwrap_or_default(),
+    }
+}
+
+pub fn call_row(call: &Call, name: &str, picture: Option<Image>) -> CallRow {
+    let detail = match (call.duration_secs, call.outgoing) {
+        (Some(seconds), _) => length(seconds),
+        (None, true) => "No answer".into(),
+        (None, false) => "Missed".into(),
+    };
+    let Person { name, initials, tint, picture, has_picture } = person(&call.peer, name, picture);
+    // The file may have been moved or deleted since.
+    let recording =
+        call.recording.as_deref().filter(|path| std::path::Path::new(path).is_file());
+    CallRow {
+        jid: call.peer.as_str().into(),
+        name,
+        initials,
+        tint,
+        picture,
+        has_picture,
+        outgoing: call.outgoing,
+        missed: !call.outgoing && call.duration_secs.is_none(),
+        video: call.video,
+        detail: detail.into(),
+        time: short_time(call.started).into(),
+        recording: recording.unwrap_or_default().into(),
+    }
+}
+
+/// A file name such as "Marisol Vega 2026-12-31 14-05-09.mp4".
+pub fn recording_name(name: &str, seconds: i64) -> String {
+    let safe: String = name
+        .chars()
+        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { ' ' } else { c })
+        .take(60)
+        .collect();
+    let time = local(seconds).map(|time| time.strftime("%Y-%m-%d %H-%M-%S").to_string());
+    format!("{} {}.mp4", safe.trim(), time.unwrap_or_default()).trim_start().to_owned()
+}
+
+pub fn video_image(picture: &whatsrust_video::Rgb) -> Image {
+    Image::from_rgb8(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+        &picture.data,
+        picture.width,
+        picture.height,
+    ))
 }
 
 pub fn status_row(post: &Message, name: &str, picture: Option<Image>) -> ChatRow {
@@ -269,6 +327,20 @@ pub fn qr_image(code: &str) -> Result<Image, Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_names_are_safe_file_names() {
+        let name = recording_name("Ana/Bea: \"work\"?", 0);
+        assert!(name.starts_with("Ana Bea   work") && name.ends_with(".mp4"), "{name}");
+        assert!(!name.contains(['/', ':', '"', '?', '\\']), "{name}");
+        assert!(!recording_name("", 0).starts_with(' '));
+    }
+
+    #[test]
+    fn long_calls_show_hours() {
+        assert_eq!(length(245), "4:05");
+        assert_eq!(length(3_725), "1:02:05");
+    }
 
     #[test]
     fn initials_handle_numbers_and_symbols() {

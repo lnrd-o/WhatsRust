@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod calls;
 mod demo;
 mod settings;
 mod themes;
@@ -14,7 +15,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use whatsrust_engine::media::Outgoing;
-use whatsrust_engine::{Activity, CallPhase, Command, SharedStore, UnreadMessage, Update};
+use whatsrust_engine::{
+    Activity, Command, Screen, SharedStore, UnreadMessage, Update,
+};
 use whatsrust_store::{Cursor, Kind, Message, Store};
 use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 use tokio::sync::mpsc::UnboundedSender;
@@ -60,6 +63,12 @@ struct App {
     microphone: Option<async_channel::Receiver<Vec<i16>>>,
     recorded: Rc<RefCell<Vec<i16>>>,
     playback: Option<whatsrust_audio::Playback>,
+    /// Absent in demo mode.
+    screen: Option<Arc<Screen>>,
+    /// Name of the person on the call, for the recording's file name.
+    caller: String,
+    call_started: Option<std::time::Instant>,
+    call_clock: slint::Timer,
 }
 
 type Shared = Rc<RefCell<App>>;
@@ -173,6 +182,9 @@ impl App {
             self.command(Command::SetOnline(new.show_online));
         }
         settings::show(&window, &new);
+        if new.noise != self.preferences.noise {
+            self.configure_calls(new.noise);
+        }
         let saved = settings::save(&mut self.store(), &new);
         self.preferences = new;
         if let Err(error) = saved {
@@ -385,24 +397,6 @@ impl App {
         window.set_chat_open(true);
         self.show_messages();
         self.show_chats();
-    }
-
-    fn show_call(&self, peer: &str, phase: CallPhase) {
-        let Some(window) = self.window.upgrade() else { return };
-        let name = self.store().display_name(peer).unwrap_or_else(|_| peer.to_owned());
-        window.set_call_name(name.into());
-        if phase != CallPhase::Connected {
-            window.set_muted(false);
-        }
-        window.set_call_phase(
-            match phase {
-                CallPhase::Ringing => "ringing",
-                CallPhase::Dialing => "dialing",
-                CallPhase::Connected => "connected",
-                CallPhase::Ended => "",
-            }
-            .into(),
-        );
     }
 
     fn load_older(&mut self) {
@@ -711,7 +705,16 @@ impl App {
             }
             Update::PictureChanged { jid } => self.picture_changed(&jid),
             Update::Me { jid, name } => self.show_me(jid, &name),
-            Update::Call { peer, phase } => self.show_call(&peer, phase),
+            Update::Call { peer, phase, video } => self.show_call(&peer, phase, video),
+            Update::Camera(on) => window.set_camera_on(on),
+            Update::VideoAsked(asked) => window.set_video_asked(asked),
+            Update::CallPictures => self.show_call_pictures(),
+            Update::Recording(on) => window.set_call_recording(on),
+            Update::RecordingSaved(path) => {
+                window.set_notice(format!("Recording saved: {}", path.display()).into());
+                self.show_calls();
+            }
+            Update::CallsChanged => self.show_calls(),
             Update::AttachmentReady { kind, path } => self.attachment_ready(kind, &path),
             Update::Failed(reason) => {
                 // The linking page has no notice bar.
@@ -760,7 +763,11 @@ fn arrange_demo(window: &MainWindow, app: &Shared) {
     app.borrow().show_storage();
     match argument("--page").as_deref() {
         Some("settings") => window.set_page(Page::Settings),
-        Some("calls") => window.set_page(Page::Calls),
+        Some("calls") => {
+            window.set_page(Page::Calls);
+            window.invoke_open_calls();
+        }
+        Some("call") => demo::show_call(window),
         Some("status") => {
             window.set_page(Page::Status);
             app.borrow_mut().open_status("demo-2@s.whatsapp.net");
@@ -853,14 +860,15 @@ fn connect_callbacks(window: &MainWindow, app: &Shared) {
         }
     });
     let a = app.clone();
-    window.on_dial(move || {
+    window.on_dial(move |video| {
         let app = a.borrow();
         if let Some(chat) = app.open_chat.clone() {
-            app.command(Command::Dial { chat });
+            app.command(Command::Dial { chat, video });
         }
     });
     let a = app.clone();
-    window.on_answer(move || a.borrow().command(Command::Answer));
+    window.on_answer(move |video| a.borrow().command(Command::Answer { video }));
+    calls::connect(window, app);
     let a = app.clone();
     window.on_hang_up(move || a.borrow().command(Command::HangUp));
     let a = app.clone();
@@ -920,10 +928,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         slint::BackendSelector::new().renderer_name("software".into()).select()?;
     }
     let window = MainWindow::new()?;
-    let (store, commands, updates, folders) = if demo_mode {
+    let (store, commands, updates, folders, screen) = if demo_mode {
         let mut store = Store::in_memory()?;
         demo::fill(&mut store, jiff::Timestamp::now().as_second())?;
-        (Arc::new(Mutex::new(store)), None, None, None)
+        (Arc::new(Mutex::new(store)), None, None, None, None)
     } else {
         let data = match argument("--data") {
             Some(folder) => PathBuf::from(folder),
@@ -933,7 +941,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .block_on(whatsrust_engine::start(&data))
             .map_err(|error| error.to_string())?;
         let folders = Folders { data, media: engine.media, pictures: engine.pictures };
-        (engine.store, Some(engine.commands), Some(engine.updates), Some(folders))
+        (engine.store, Some(engine.commands), Some(engine.updates), Some(folders), Some(engine.screen))
     };
     let preferences = {
         let store = store.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -969,8 +977,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         microphone: None,
         recorded: Rc::default(),
         playback: None,
+        screen,
+        caller: String::new(),
+        call_started: None,
+        call_clock: slint::Timer::default(),
     }));
     connect_callbacks(&window, &app);
+    window.set_recordings_folder(calls::recordings_folder().display().to_string().into());
+    {
+        let app = app.borrow();
+        app.configure_calls(app.preferences.noise);
+        app.show_calls();
+    }
 
     if let Some(mut updates) = updates {
         let app = app.clone();
@@ -995,6 +1013,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     window.run()?;
+    // Closing the window ends the call. Give a recording time to complete its file.
+    app.borrow().command(Command::HangUp);
+    std::thread::sleep(Duration::from_millis(if app.borrow().call_started.is_some() { 300 } else { 0 }));
+    if !whatsrust_engine::finish_recordings(Duration::from_secs(10)) {
+        log::error!("a recording could not be completed");
+    }
     Ok(())
 }
 

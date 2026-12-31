@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 whatsrust-store = { path = "../store" }
 whatsrust-audio = { path = "../audio" }
+whatsrust-video = { path = "../video" }
 async-channel = "2"
 whatsapp-rust = { version = "0.9", features = ["voip"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }

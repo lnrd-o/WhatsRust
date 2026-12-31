@@ -1,0 +1,474 @@
+import { ComboBox, ListView, ScrollView } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { ActionButton, Avatar, Card, Chip, ConfirmButton, EmptyState, Icon, IconButton, SettingRow } from "widgets.slint";
+
+export struct CallRow {
+    jid: string,
+    name: string,
+    initials: string,
+    tint: color,
+    picture: image,
+    has-picture: bool,
+    outgoing: bool,
+    missed: bool,
+    video: bool,
+    // Such as "Missed" or "4:05"
+    detail: string,
+    time: string,
+    recording: string,
+}
+
+export struct CallDevices {
+    microphones: [string],
+    speakers: [string],
+    cameras: [string],
+    microphone: int,
+    speaker: int,
+    camera: int,
+}
+
+export struct Person {
+    name: string,
+    initials: string,
+    tint: color,
+    picture: image,
+    has-picture: bool,
+}
+
+component CallItem inherits Rectangle {
+    in property <CallRow> item;
+    in property <bool> can-call;
+    callback clicked;
+    callback dial(bool);
+    callback open-recording;
+    height: 68px;
+    Rectangle {
+        x: 8px;
+        y: 2px;
+        width: parent.width - 16px;
+        height: parent.height - 4px;
+        border-radius: 12px;
+        background: touch.has-hover ? Theme.hover : transparent;
+        touch := TouchArea { clicked => { root.clicked(); } }
+        HorizontalLayout {
+            padding: 9px;
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                Avatar {
+                    initials: root.item.initials;
+                    tint: root.item.tint;
+                    picture: root.item.picture;
+                    has-picture: root.item.has-picture;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.item.name;
+                    color: root.item.missed ? Theme.danger : Theme.text;
+                    font-size: 14px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    spacing: 5px;
+                    Icon {
+                        source: root.item.outgoing ? Icons.outgoing : Icons.incoming;
+                        tint: root.item.missed ? Theme.danger : Theme.muted;
+                        size: 14px;
+                    }
+                    Text {
+                        text: root.item.detail + "  ·  " + root.item.time;
+                        color: Theme.muted;
+                        font-size: 12px;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    if root.item.recording != "": IconButton {
+                        size: 32px;
+                        icon: Icons.play;
+                        label: "Show the recording";
+                        clicked => { root.open-recording(); }
+                    }
+                    IconButton {
+                        size: 32px;
+                        icon: root.item.video ? Icons.video : Icons.call;
+                        label: "Call " + root.item.name + " again";
+                        enabled: root.can-call;
+                        clicked => { root.dial(root.item.video); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component CallList inherits VerticalLayout {
+    in property <[CallRow]> calls;
+    in property <bool> can-call;
+    callback open-chat(string);
+    callback dial(string, bool);
+    callback open-recording(string);
+    if root.calls.length > 0: ListView {
+        for row in root.calls: CallItem {
+            item: row;
+            can-call: root.can-call;
+            clicked => { root.open-chat(row.jid); }
+            dial(video) => { root.dial(row.jid, video); }
+            open-recording => { root.open-recording(row.recording); }
+        }
+    }
+    if root.calls.length == 0: EmptyState {
+        icon: Icons.call;
+        title: "No calls yet";
+        detail: "Open a chat and press the phone or camera button. Calls made and received here are listed on this page.";
+    }
+}
+
+// What the right side shows on the calls page.
+export component CallSettings inherits Rectangle {
+    in property <CallDevices> devices;
+    in property <int> noise;
+    in property <string> recordings-folder;
+    in property <bool> has-history;
+    callback choose-noise(int);
+    callback choose-device(string, int);
+    callback open-recordings;
+    callback clear-history;
+    background: Theme.canvas;
+    ScrollView {
+        VerticalLayout {
+            alignment: start;
+            padding: 32px;
+            spacing: 18px;
+            Text { text: "Call settings"; color: Theme.text; font-size: 24px; font-weight: 700; }
+            Card {
+                SettingRow {
+                    title: "Background noise";
+                    detail: root.noise == 0 ? "Your microphone is sent as it is." : root.noise == 1 ? "Removes fans, traffic and keyboards from under your voice." : "Also silences the microphone while you are not speaking. Quiet words may be cut.";
+                    for name[index] in ["Off", "Normal", "Strong"]: Chip {
+                        label: name;
+                        current: root.noise == index;
+                        clicked => { root.choose-noise(index); }
+                    }
+                }
+            }
+            Card {
+                SettingRow {
+                    title: "Microphone";
+                    ComboBox {
+                        width: 260px;
+                        model: root.devices.microphones;
+                        current-index: root.devices.microphone;
+                        accessible-label: "Microphone";
+                        selected => { root.choose-device("microphone", self.current-index); }
+                    }
+                }
+                SettingRow {
+                    title: "Speaker";
+                    ComboBox {
+                        width: 260px;
+                        model: root.devices.speakers;
+                        current-index: root.devices.speaker;
+                        accessible-label: "Speaker";
+                        selected => { root.choose-device("speaker", self.current-index); }
+                    }
+                }
+                SettingRow {
+                    title: "Camera";
+                    ComboBox {
+                        width: 260px;
+                        model: root.devices.cameras;
+                        current-index: root.devices.camera;
+                        accessible-label: "Camera";
+                        selected => { root.choose-device("camera", self.current-index); }
+                    }
+                }
+                Text {
+                    text: "A new choice is used from the next call.";
+                    color: Theme.muted;
+                    font-size: 12px;
+                }
+            }
+            Card {
+                SettingRow {
+                    title: "Recordings";
+                    detail: root.recordings-folder;
+                    ActionButton { label: "Open folder"; clicked => { root.open-recordings(); } }
+                }
+                Text {
+                    text: "Recording is always started by you, during a call. In many places everyone on the call must agree to it first.";
+                    color: Theme.muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+            if root.has-history: Card {
+                SettingRow {
+                    title: "Call history";
+                    detail: "Kept on this computer only. Recordings are not deleted.";
+                    ConfirmButton {
+                        label: "Clear";
+                        confirm-label: "Clear history";
+                        confirmed => { root.clear-history(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component CallButton inherits VerticalLayout {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> on;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 76px;
+    spacing: 7px;
+    opacity: root.enabled ? 1 : 0.4;
+    HorizontalLayout {
+        alignment: center;
+        Rectangle {
+            width: 52px;
+            height: 52px;
+            border-radius: 17px;
+            background: root.danger ? #d64545 : root.on ? white : touch.has-hover ? #ffffff40 : #ffffff26;
+            accessible-role: button;
+            accessible-label: root.label;
+            accessible-enabled: root.enabled;
+            accessible-action-default => { if root.enabled { root.clicked(); } }
+            Icon { source: root.icon; size: 23px; tint: root.on && !root.danger ? #14181d : white; }
+            touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+        }
+    }
+    Text {
+        text: root.label;
+        color: white;
+        font-size: 11px;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+}
+
+component Banner inherits Rectangle {
+    in property <string> text;
+    border-radius: 14px;
+    background: #22282fF2;
+    border-width: 1px;
+    border-color: #ffffff26;
+    HorizontalLayout {
+        padding: 12px;
+        padding-left: 18px;
+        spacing: 10px;
+        Text {
+            text: root.text;
+            color: white;
+            font-size: 13px;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+        @children
+    }
+}
+
+// Always dark, so that video looks right in every theme.
+export component CallScreen inherits Rectangle {
+    in property <Person> person;
+    // "ringing", "dialing" or "connected"
+    in property <string> phase;
+    in property <bool> asks-for-video;
+    in property <bool> video-asked;
+    in property <string> time;
+    in property <bool> muted;
+    in property <bool> camera-on;
+    in property <bool> recording;
+    in property <int> noise;
+    in property <image> peer-picture;
+    in property <bool> has-peer-picture;
+    in property <image> own-picture;
+    in property <bool> has-own-picture;
+    callback answer(bool);
+    callback hang-up;
+    callback toggle-mute;
+    callback toggle-camera;
+    callback toggle-recording;
+    callback next-noise;
+    callback shrink;
+    property <bool> confirming;
+    property <bool> connected: root.phase == "connected";
+    background: #14181d;
+    clip: true;
+
+    if root.has-peer-picture: Image {
+        width: 100%;
+        height: 100%;
+        source: root.peer-picture;
+        image-fit: contain;
+        accessible-role: none;
+    }
+    if !root.has-peer-picture: VerticalLayout {
+        alignment: center;
+        spacing: 16px;
+        padding-bottom: 110px;
+        HorizontalLayout {
+            alignment: center;
+            Avatar {
+                size: 132px;
+                initials: root.person.initials;
+                tint: root.person.tint;
+                picture: root.person.picture;
+                has-picture: root.person.has-picture;
+            }
+        }
+        Text {
+            text: root.person.name;
+            color: white;
+            font-size: 24px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.phase == "ringing" ? (root.asks-for-video ? "Video call" : "Voice call") : root.phase == "dialing" ? "Calling…" : root.time;
+            color: #b4bec9;
+            font-size: 14px;
+            horizontal-alignment: center;
+        }
+    }
+
+    HorizontalLayout {
+        y: 14px;
+        x: 18px;
+        width: parent.width - 36px;
+        height: 38px;
+        spacing: 10px;
+        if root.has-peer-picture: Rectangle {
+            width: 260px;
+            border-radius: 11px;
+            background: #14181dCC;
+            Text {
+                x: 13px;
+                width: parent.width - 26px;
+                text: root.person.name + "   " + root.time;
+                color: white;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+            }
+        }
+        if root.recording: Rectangle {
+            width: 104px;
+            border-radius: 11px;
+            background: #d64545;
+            accessible-role: text;
+            accessible-label: "This call is being recorded";
+            Text { text: "● Recording"; color: white; font-size: 12px; font-weight: 700; }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Rectangle {
+            width: 38px;
+            border-radius: 11px;
+            background: small.has-hover ? #ffffff40 : #ffffff26;
+            accessible-role: button;
+            accessible-label: "Back to chats";
+            accessible-action-default => { root.shrink(); }
+            Icon { source: Icons.shrink; tint: white; size: 18px; }
+            small := TouchArea { clicked => { root.shrink(); } }
+        }
+    }
+
+    if root.has-own-picture: Rectangle {
+        width: 184px;
+        height: 138px;
+        x: parent.width - self.width - 18px;
+        y: parent.height - self.height - 124px;
+        border-radius: 14px;
+        border-width: 1px;
+        border-color: #ffffff40;
+        background: #14181d;
+        clip: true;
+        Image { width: 100%; height: 100%; source: root.own-picture; image-fit: cover; accessible-role: none; }
+    }
+
+    if root.confirming && !root.recording && root.connected: Banner {
+        width: min(parent.width - 36px, 540px);
+        height: 62px;
+        y: parent.height - 190px;
+        text: "Has everyone agreed to be recorded?";
+        ActionButton { label: "Cancel"; clicked => { root.confirming = false; } }
+        ActionButton {
+            label: "Start recording";
+            primary: true;
+            clicked => { root.confirming = false; root.toggle-recording(); }
+        }
+    }
+    if root.video-asked && !root.camera-on && !root.confirming: Banner {
+        width: min(parent.width - 36px, 540px);
+        height: 62px;
+        y: parent.height - 190px;
+        text: root.person.name + " wants to switch to video.";
+        ActionButton { label: "Turn on camera"; primary: true; clicked => { root.toggle-camera(); } }
+    }
+
+    HorizontalLayout {
+        y: parent.height - 102px;
+        height: 80px;
+        alignment: center;
+        spacing: 6px;
+        if root.phase == "ringing": CallButton {
+            icon: Icons.call;
+            label: "Answer";
+            on: true;
+            clicked => { root.answer(false); }
+        }
+        if root.phase == "ringing" && root.asks-for-video: CallButton {
+            icon: Icons.video;
+            label: "With video";
+            on: true;
+            clicked => { root.answer(true); }
+        }
+        if root.connected: CallButton {
+            icon: root.muted ? Icons.mic-off : Icons.mic;
+            label: root.muted ? "Unmute" : "Mute";
+            on: root.muted;
+            clicked => { root.toggle-mute(); }
+        }
+        if root.connected: CallButton {
+            icon: root.camera-on ? Icons.video : Icons.video-off;
+            label: root.camera-on ? "Camera on" : "Camera off";
+            on: root.camera-on;
+            clicked => { root.toggle-camera(); }
+        }
+        if root.connected: CallButton {
+            icon: Icons.noise;
+            label: root.noise == 0 ? "Noise: as is" : root.noise == 1 ? "Noise cut" : "Noise: strong";
+            on: root.noise > 0;
+            clicked => { root.next-noise(); }
+        }
+        if root.connected: CallButton {
+            icon: Icons.record;
+            label: root.recording ? "Stop" : "Record";
+            on: root.recording;
+            clicked => {
+                if root.recording { root.toggle-recording(); } else { root.confirming = !root.confirming; }
+            }
+        }
+        CallButton {
+            icon: Icons.hang-up;
+            label: root.phase == "ringing" ? "Decline" : "Hang up";
+            danger: true;
+            clicked => { root.confirming = false; root.hang-up(); }
+        }
+    }
+}
