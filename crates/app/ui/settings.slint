@@ -18,6 +18,10 @@ export struct Preferences {
     ringtone: int,
     // 0 quiet, 1 normal, 2 loud
     volume: int,
+    notify: bool,
+    notify-text: bool,
+    // In the tray, after the window is closed
+    keep-running: bool,
 }
 
 export struct ThemeCard {
@@ -156,8 +160,8 @@ export component SettingsMenu inherits VerticalLayout {
     }
     SectionButton {
         icon: Icons.bell;
-        label: "Sounds";
-        detail: "Messages and calls";
+        label: "Notifications";
+        detail: "Alerts, sounds and tray icon";
         current: root.section == Section.sounds;
         clicked => { root.section = Section.sounds; }
     }
@@ -249,7 +253,7 @@ export component SettingsPage inherits Rectangle {
             padding: 32px;
             spacing: 18px;
             Text {
-                text: root.section == Section.account ? "Account" : root.section == Section.appearance ? "Appearance" : root.section == Section.sounds ? "Sounds" : root.section == Section.privacy ? "Privacy" : root.section == Section.storage ? "Storage" : "About";
+                text: root.section == Section.account ? "Account" : root.section == Section.appearance ? "Appearance" : root.section == Section.sounds ? "Notifications" : root.section == Section.privacy ? "Privacy" : root.section == Section.storage ? "Storage" : "About";
                 color: Theme.text;
                 font-size: 24px;
                 font-weight: 700;
@@ -368,8 +372,37 @@ export component SettingsPage inherits Rectangle {
                 }
             }
             if root.section == Section.sounds: Card {
+                SettingRow {
+                    title: "Show notifications";
+                    detail: "For new messages and calls when WhatsRust is not in front. Muted chats stay quiet.";
+                    Toggle {
+                        label: "Show notifications";
+                        checked: root.preferences.notify;
+                        toggled(on) => { root.preferences.notify = on; root.changed-preferences(); }
+                    }
+                }
+                if root.preferences.notify: SettingRow {
+                    title: "Show message text";
+                    detail: "When off, notifications only say who wrote.";
+                    Toggle {
+                        label: "Show message text";
+                        checked: root.preferences.notify-text;
+                        toggled(on) => { root.preferences.notify-text = on; root.changed-preferences(); }
+                    }
+                }
+                SettingRow {
+                    title: "Keep running when closed";
+                    detail: "WhatsRust stays next to the clock, so messages and calls still reach you. Right-click its icon to quit.";
+                    Toggle {
+                        label: "Keep running when closed";
+                        checked: root.preferences.keep-running;
+                        toggled(on) => { root.preferences.keep-running = on; root.changed-preferences(); }
+                    }
+                }
+            }
+            if root.section == Section.sounds: Card {
                 SoundChoice {
-                    title: "New message";
+                    title: "New message sound";
                     detail: "Not played for muted chats, for the chat you are looking at, or during a call.";
                     names: root.message-sounds;
                     current: root.preferences.message-sound;
@@ -384,7 +417,7 @@ export component SettingsPage inherits Rectangle {
             }
             if root.section == Section.sounds: Card {
                 SoundChoice {
-                    title: "Incoming call";
+                    title: "Ringtone";
                     detail: "Repeats until you answer or decline.";
                     names: root.ringtones;
                     current: root.preferences.ringtone;
@@ -413,7 +446,7 @@ export component SettingsPage inherits Rectangle {
                 }
             }
             if root.section == Section.sounds: Text {
-                text: "Your own file can be MP3, WAV, M4A or anything else Windows plays. Only the first 30 seconds are used. Sounds play while WhatsRust is open, also when minimised.";
+                text: "Your own file can be MP3, WAV, M4A or anything else Windows plays. Only the first 30 seconds are used.";
                 color: Theme.muted;
                 font-size: 12px;
                 wrap: word-wrap;

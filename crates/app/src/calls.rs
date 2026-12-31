@@ -64,7 +64,8 @@ pub fn connect(window: &MainWindow, app: &Shared) {
 impl App {
     pub fn show_call(&mut self, peer: &str, phase: CallPhase, asks_video: bool) {
         let Some(window) = self.window.upgrade() else { return };
-        let was_idle = window.get_call_phase().is_empty();
+        let was = window.get_call_phase();
+        let was_idle = was.is_empty();
         if phase == CallPhase::Ended || was_idle {
             // Start and finish clean, so that nothing shows from an earlier call.
             window.set_muted(false);
@@ -82,6 +83,7 @@ impl App {
             self.call_clock.stop();
         }
         self.ring(phase);
+        self.notify_call(peer, &was, phase, asks_video);
         if phase == CallPhase::Ended {
             return window.set_call_phase("".into());
         }

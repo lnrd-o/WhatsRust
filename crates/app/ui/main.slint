@@ -9,6 +9,21 @@ export { Theme }
 
 export enum Page { linking, chats, status, calls, settings }
 
+export component Tray inherits SystemTrayIcon {
+    in property <int> unread;
+    callback open;
+    callback quit;
+    icon: root.unread > 0 ? @image-url("tray-unread.png") : @image-url("tray.png");
+    title: "WhatsRust";
+    clicked => { root.open(); }
+    tooltip: root.unread == 0 ? "WhatsRust" : root.unread == 1 ? "WhatsRust: 1 unread chat" : "WhatsRust: " + root.unread + " unread chats";
+    Menu {
+        MenuItem { title: "Open WhatsRust"; activated => { root.open(); } }
+        MenuSeparator { }
+        MenuItem { title: "Quit WhatsRust"; activated => { root.quit(); } }
+    }
+}
+
 export component MainWindow inherits Window {
     title: "WhatsRust";
     icon: @image-url("icon.png");
@@ -51,6 +66,9 @@ export component MainWindow inherits Window {
         message-sound: 1,
         ringtone: 1,
         volume: 1,
+        notify: true,
+        notify-text: true,
+        keep-running: true,
     };
     in property <[ThemeCard]> themes;
     // The first is the theme's own.
@@ -87,6 +105,7 @@ export component MainWindow inherits Window {
     in property <[string]> ringtones;
     in property <string> message-file;
     in property <string> ringtone-file;
+    callback bring-forward;
     callback play-sound(bool);
     callback pick-sound(bool);
     in property <bool> camera-on;

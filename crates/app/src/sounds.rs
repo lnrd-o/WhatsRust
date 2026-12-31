@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use slint::{ModelRc, SharedString, VecModel};
 use whatsrust_audio::{MESSAGE_SOUNDS, RATE, RINGTONES};
 use whatsrust_engine::CallPhase;
+use whatsrust_store::ChatSummary;
 
+use crate::background::in_front;
 use crate::{App, MainWindow, Shared};
 
 /// "Off", the built-in sounds, and the user's own file.
@@ -126,15 +128,6 @@ pub struct Sounds {
     last_message: Option<Instant>,
 }
 
-/// Whether the user is working in one of this app's windows.
-fn in_front() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-    let mut process = 0;
-    // SAFETY: `process` outlives the call, and a stale window handle is harmless here.
-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut process)) };
-    process == std::process::id()
-}
-
 pub fn connect(window: &MainWindow, app: &Shared) {
     let names = |list: &[&str]| {
         let names: Vec<SharedString> = list.iter().map(|&name| name.into()).collect();
@@ -224,21 +217,25 @@ impl App {
 
     /// `seen` says that the message is on screen already.
     pub fn announce_message(&mut self, chat: &str, id: &str, seen: bool) {
-        let in_call = self.window.upgrade().is_some_and(|it| !it.get_call_phase().is_empty());
-        let recent = self.sounds.last_message.is_some_and(|last| last.elapsed() < PAUSE);
-        // A sound would also end up in a voice note being recorded.
-        if in_call || recent || self.microphone.is_some() || seen && in_front() {
+        if seen && in_front() {
             return;
         }
         let now = jiff::Timestamp::now().as_second();
-        let wanted = {
+        let message = {
             let store = self.store();
-            let fresh = store.message(chat, id).ok().flatten();
-            let fresh = fresh.is_some_and(|message| now - message.timestamp < FRESH);
-            let chats = store.chats().unwrap_or_default();
-            fresh && !chats.iter().any(|entry| entry.jid == chat && (entry.muted || entry.archived))
+            let message = store.message(chat, id).ok().flatten();
+            let quiet = |entry: &ChatSummary| entry.jid == chat && (entry.muted || entry.archived);
+            message
+                .filter(|message| now - message.timestamp < FRESH)
+                .filter(|_| !store.chats().unwrap_or_default().iter().any(quiet))
         };
-        if !wanted {
+        let Some(message) = message else { return };
+        self.notify_message(&message);
+
+        let in_call = self.window.upgrade().is_some_and(|it| !it.get_call_phase().is_empty());
+        let recent = self.sounds.last_message.is_some_and(|last| last.elapsed() < PAUSE);
+        // A sound would also end up in a voice note being recorded.
+        if in_call || recent || self.microphone.is_some() {
             return;
         }
         if let Some(sound) = self.chosen_sound(false) {

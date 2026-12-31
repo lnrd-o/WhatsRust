@@ -19,6 +19,9 @@ impl Preferences {
             message_sound: 1,
             ringtone: 1,
             volume: 1,
+            notify: true,
+            notify_text: true,
+            keep_running: true,
         }
     }
 }
@@ -50,6 +53,9 @@ pub fn load(store: &Store) -> Result<Preferences> {
         message_sound: choice("message_sound", sounds::MESSAGE_CHOICES, initial.message_sound)?,
         ringtone: choice("ringtone", sounds::RINGTONE_CHOICES, initial.ringtone)?,
         volume: choice("volume", 3, initial.volume)?,
+        notify: flag("notify", initial.notify)?,
+        notify_text: flag("notify_text", initial.notify_text)?,
+        keep_running: flag("keep_running", initial.keep_running)?,
     })
 }
 
@@ -66,7 +72,10 @@ pub fn save(store: &mut Store, preferences: &Preferences) -> Result<()> {
         store.set_setting("noise", &preferences.noise.to_string())?;
         store.set_setting("message_sound", &preferences.message_sound.to_string())?;
         store.set_setting("ringtone", &preferences.ringtone.to_string())?;
-        store.set_setting("volume", &preferences.volume.to_string())
+        store.set_setting("volume", &preferences.volume.to_string())?;
+        store.set_setting("notify", flag(preferences.notify))?;
+        store.set_setting("notify_text", flag(preferences.notify_text))?;
+        store.set_setting("keep_running", flag(preferences.keep_running))
     })
 }
 
@@ -100,6 +109,9 @@ mod tests {
             message_sound: 6,
             ringtone: 0,
             volume: 2,
+            notify: false,
+            notify_text: false,
+            keep_running: false,
         };
         save(&mut store, &changed).unwrap();
         assert_eq!(load(&store).unwrap(), changed);

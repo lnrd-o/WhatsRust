@@ -1,13 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod background;
 mod calls;
 mod demo;
+mod notifications;
 mod settings;
 mod sounds;
 mod themes;
 mod view;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -43,6 +45,8 @@ struct App {
     /// Absent in demo mode.
     folders: Option<Folders>,
     preferences: Preferences,
+    /// Whether an account is linked and was connected.
+    linked: bool,
     /// This account's ID, once connected.
     me: Option<String>,
     /// Loaded profile pictures; `None` means there is none to show.
@@ -71,6 +75,11 @@ struct App {
     call_started: Option<std::time::Instant>,
     call_clock: slint::Timer,
     sounds: sounds::Sounds,
+    /// Both absent in demo mode.
+    tray: Option<slint::Weak<Tray>>,
+    notifier: Option<notifications::Notifier>,
+    /// Whether the user turned the last incoming call down.
+    declined: Cell<bool>,
 }
 
 type Shared = Rc<RefCell<App>>;
@@ -180,15 +189,17 @@ impl App {
         if !new.share_typing {
             self.stop_typing();
         }
-        if new.show_online != self.preferences.show_online {
-            self.command(Command::SetOnline(new.show_online));
-        }
+        let online_changed = new.show_online != self.preferences.show_online;
         settings::show(&window, &new);
         if new.noise != self.preferences.noise {
             self.configure_calls(new.noise);
         }
         let saved = settings::save(&mut self.store(), &new);
         self.preferences = new;
+        self.show_tray();
+        if online_changed {
+            self.send_online();
+        }
         if let Err(error) = saved {
             self.report("save your settings", error);
         }
@@ -235,6 +246,7 @@ impl App {
         let filter = window.get_filter();
         let waiting = chats.iter().filter(|chat| chat.unread > 0 && !chat.muted && !chat.archived);
         window.set_unread_chats(waiting.count() as i32);
+        self.show_tray();
         self.request_pictures(chats.iter().map(|chat| chat.jid.as_str()));
         let rows: Vec<ChatRow> = chats
             .iter()
@@ -626,7 +638,8 @@ impl App {
                 window.set_connection("Connected".into());
                 window.set_has_link_code(false);
                 window.set_linking_note("".into());
-                self.command(Command::SetOnline(self.preferences.show_online));
+                self.linked = true;
+                self.send_online();
                 self.pictures_requested.borrow_mut().clear();
                 if window.get_page() == Page::Linking {
                     window.set_page(Page::Chats);
@@ -641,6 +654,7 @@ impl App {
                 self.show_presence();
             }
             Update::LoggedOut => {
+                self.linked = false;
                 self.close_chat();
                 window.set_connection("Unlinked".into());
                 window.set_has_link_code(false);
@@ -816,7 +830,11 @@ fn snapshot_soon(window: &MainWindow, app: &Shared, path: String) {
 
 fn connect_callbacks(window: &MainWindow, app: &Shared) {
     let a = app.clone();
-    window.on_open_chat(move |jid| a.borrow_mut().open(jid.into()));
+    window.on_open_chat(move |jid| {
+        let mut app = a.borrow_mut();
+        app.forget_notification(&jid);
+        app.open(jid.into());
+    });
     let a = app.clone();
     window.on_send(move |text| a.borrow_mut().send(text.into()));
     let a = app.clone();
@@ -876,7 +894,11 @@ fn connect_callbacks(window: &MainWindow, app: &Shared) {
     calls::connect(window, app);
     sounds::connect(window, app);
     let a = app.clone();
-    window.on_hang_up(move || a.borrow().command(Command::HangUp));
+    window.on_hang_up(move || {
+        let app = a.borrow();
+        app.declined.set(true);
+        app.command(Command::HangUp);
+    });
     let a = app.clone();
     window.on_mute(move |muted| a.borrow().command(Command::Mute(muted)));
     let a = app.clone();
@@ -943,6 +965,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             Some(folder) => PathBuf::from(folder),
             None => data_folder(&dirs::data_local_dir().ok_or("no local data folder")?)?,
         };
+        match background::only_one(&data)? {
+            Some(this) => this.listen(&window),
+            None => return Ok(()),
+        }
         let engine = runtime
             .block_on(whatsrust_engine::start(&data))
             .map_err(|error| error.to_string())?;
@@ -967,6 +993,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         commands,
         folders,
         preferences,
+        linked: false,
         me: None,
         pictures: RefCell::default(),
         pictures_requested: RefCell::default(),
@@ -988,6 +1015,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         call_started: None,
         call_clock: slint::Timer::default(),
         sounds: sounds::Sounds::default(),
+        tray: None,
+        notifier: None,
+        declined: Cell::default(),
     }));
     connect_callbacks(&window, &app);
     window.set_recordings_folder(calls::recordings_folder().display().to_string().into());
@@ -1019,8 +1049,26 @@ fn main() -> Result<(), Box<dyn Error>> {
             app.borrow_mut().open(chat);
         }
     }
-    window.run()?;
-    // Closing the window ends the call. Give a recording time to complete its file.
+    let tray = if demo_mode { None } else { Some(Tray::new()?) };
+    if let Some(tray) = &tray {
+        app.borrow_mut().tray = Some(tray.as_weak());
+        background::connect(&window, tray, &app);
+        let data = app.borrow().folders.as_ref().map(|folders| folders.data.clone());
+        match notifications::Notifier::new(&data.unwrap_or_default()) {
+            Ok((notifier, pressed)) => {
+                app.borrow_mut().notifier = Some(notifier);
+                notifications::connect(&app, pressed);
+            }
+            Err(error) => log::warn!("notifications: {error}"),
+        }
+    }
+
+    window.show()?;
+    slint::run_event_loop()?;
+    let _ = window.hide();
+    drop(tray);
+    app.borrow_mut().notifier = None;
+    // Quitting ends the call. Give a recording time to complete its file.
     app.borrow().command(Command::HangUp);
     std::thread::sleep(Duration::from_millis(if app.borrow().call_started.is_some() { 300 } else { 0 }));
     if !whatsrust_engine::finish_recordings(Duration::from_secs(10)) {

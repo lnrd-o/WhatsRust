@@ -51,11 +51,15 @@ starts by itself. **The other person is not told by the app: get their agreement
 first.** In many places recording without it is illegal. Recordings are not
 encrypted. While you are muted, your side is recorded as silence.
 
-## Sounds
+## Notifications and sounds
+
+Closing the window keeps WhatsRust in the tray, next to the clock, so messages and
+calls still reach you. Quit from the tray icon, or turn this off in Settings.
+Notifications can hide the message text. Calls can be answered or declined from
+the notification.
 
 New messages and incoming calls have their own sounds, chosen in Settings. They
 were made for this app. You can switch them off or use a sound file of your own.
-WhatsRust has to be open: it does not run in the background yet.
 
 ## Status
 
@@ -75,7 +79,7 @@ and apply to this computer only.
 
 Not built yet: posting status, group calls, background blur, replying to a
 specific message, sticker picker, changing your own name or photo,
-notifications, tray icon, installer.
+installer.
 
 ## Layout
 
