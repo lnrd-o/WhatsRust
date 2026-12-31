@@ -1,0 +1,80 @@
+// The active colours. `themes.rs` holds every theme and fills these in.
+export global Theme {
+    in property <bool> dark: true;
+    // Applies to names and message text, not to controls.
+    in property <float> text-scale: 1;
+
+    in property <color> rail;
+    in property <color> rail-text;
+    in property <color> rail-current;
+    in property <color> rail-selected;
+    in property <color> panel;
+    in property <color> canvas;
+    in property <color> raised;
+    in property <color> field;
+    in property <color> hover;
+    in property <color> selected;
+    in property <color> line;
+
+    in property <color> text;
+    in property <color> muted;
+
+    in property <color> accent;
+    in property <color> accent-soft;
+    in property <color> on-accent;
+    in property <color> bubble-mine;
+    in property <color> bubble-theirs;
+    in property <color> seen;
+    in property <color> online;
+    in property <color> danger;
+
+    // 0 plain, 1 dots, 2 waves, 3 facets, 4 stitches
+    in property <int> backdrop;
+
+    out property <length> radius: 10px;
+    out property <length> gap: 8px;
+    out property <length> header: 64px;
+}
+
+export component Backdrop inherits Rectangle {
+    in property <int> pattern: Theme.backdrop;
+    background: Theme.canvas;
+    clip: true;
+    if root.pattern > 0: Image {
+        width: 100%;
+        height: 100%;
+        source: root.pattern == 1 ? @image-url("backdrops/dots.svg") : root.pattern == 2 ? @image-url("backdrops/waves.svg") : root.pattern == 3 ? @image-url("backdrops/facets.svg") : @image-url("backdrops/stitches.svg");
+        horizontal-tiling: repeat;
+        vertical-tiling: repeat;
+        colorize: Theme.muted;
+        opacity: Theme.dark ? 0.16 : 0.2;
+        accessible-role: none;
+    }
+    @children
+}
+
+export global Icons {
+    out property <image> chats: @image-url("icons/chats.svg");
+    out property <image> status: @image-url("icons/status.svg");
+    out property <image> call: @image-url("icons/call.svg");
+    out property <image> settings: @image-url("icons/settings.svg");
+    out property <image> search: @image-url("icons/search.svg");
+    out property <image> attach: @image-url("icons/attach.svg");
+    out property <image> mic: @image-url("icons/mic.svg");
+    out property <image> send: @image-url("icons/send.svg");
+    out property <image> close: @image-url("icons/close.svg");
+    out property <image> info: @image-url("icons/info.svg");
+    out property <image> check: @image-url("icons/check.svg");
+    out property <image> checks: @image-url("icons/checks.svg");
+    out property <image> clock: @image-url("icons/clock.svg");
+    out property <image> pin: @image-url("icons/pin.svg");
+    out property <image> muted: @image-url("icons/muted.svg");
+    out property <image> play: @image-url("icons/play.svg");
+    out property <image> photo: @image-url("icons/photo.svg");
+    out property <image> file: @image-url("icons/file.svg");
+    out property <image> account: @image-url("icons/account.svg");
+    out property <image> appearance: @image-url("icons/appearance.svg");
+    out property <image> privacy: @image-url("icons/privacy.svg");
+    out property <image> storage: @image-url("icons/storage.svg");
+    out property <image> about: @image-url("icons/about.svg");
+}

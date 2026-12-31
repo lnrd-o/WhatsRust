@@ -1,0 +1,519 @@
+import { ListView, Palette } from "std-widgets.slint";
+import { Backdrop, Theme, Icons } from "theme.slint";
+import { ActionButton, Avatar, Chip, EmptyState, Icon, IconButton, RailButton, SearchField } from "widgets.slint";
+import { ChatItem, ChatRow, Composer, MessageItem, MessageRow } from "chat.slint";
+import { Me, Preferences, ThemeCard, Section, SettingsMenu, SettingsPage } from "settings.slint";
+
+export { Theme }
+
+export enum Page { linking, chats, status, calls, settings }
+
+export component MainWindow inherits Window {
+    title: "WhatsRust";
+    icon: @image-url("icon.png");
+    preferred-width: 1140px;
+    preferred-height: 760px;
+    min-width: 780px;
+    min-height: 500px;
+    background: Theme.canvas;
+    default-font-size: 14px;
+
+    in-out property <Page> page: Page.linking;
+    in property <image> link-code;
+    in property <bool> has-link-code;
+    in property <string> connection;
+    in property <[ChatRow]> chats;
+    in property <int> unread-chats;
+    in property <[ChatRow]> status-authors;
+    in property <[MessageRow]> messages;
+    in property <bool> chat-open;
+    in property <string> chat-name;
+    in property <string> chat-detail;
+    in property <string> chat-presence;
+    in property <string> chat-initials;
+    in property <color> chat-tint;
+    in property <image> chat-picture;
+    in property <bool> chat-has-picture;
+    in property <string> notice;
+    in-out property <string> draft;
+    in-out property <int> filter;
+    in-out property <Section> section;
+    in-out property <Preferences> preferences: {
+        theme: 0,
+        accent: 0,
+        backdrop: 0,
+        text-size: 1,
+        send-receipts: true,
+        show-online: true,
+        share-typing: true,
+    };
+    in property <[ThemeCard]> themes;
+    // The first is the theme's own.
+    in property <[color]> accents;
+    in property <string> linking-note;
+    in property <Me> me;
+    in property <string> version;
+    in property <string> storage-used;
+    in property <string> data-folder;
+    in-out property <bool> show-info;
+
+    callback open-chat(string);
+    callback open-status(string);
+    callback send(string);
+    callback draft-changed(string);
+    callback search(string);
+    callback filter-changed;
+    callback load-older;
+    callback react(string, string);
+    callback open-attachment(string);
+    callback retry(string);
+    callback dismiss-notice;
+    in property <bool> recording;
+    callback attach;
+    in property <string> call-name;
+    // "", "ringing", "dialing" or "connected"
+    in property <string> call-phase;
+    in-out property <bool> muted;
+    in property <bool> can-call;
+    in property <bool> viewing-status;
+    callback dial;
+    callback answer;
+    callback hang-up;
+    callback mute(bool);
+    callback toggle-recording;
+    callback cancel-recording;
+    callback open-settings;
+    callback preferences-changed;
+    callback clear-storage;
+    callback unlink;
+    public function show-latest() {
+        root.latest += 1;
+    }
+    property <int> latest;
+
+    // Keeps scroll bars in step with WhatsRust's own theme.
+    property <bool> dark: Theme.dark;
+    init => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
+    changed dark => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
+
+    if root.page == Page.linking: Backdrop { }
+    if root.page == Page.linking: HorizontalLayout {
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                border-radius: 22px;
+                background: Theme.panel;
+                border-width: 1px;
+                border-color: Theme.line;
+                HorizontalLayout {
+                    padding: 34px;
+                    spacing: 36px;
+                    VerticalLayout {
+                        width: 270px;
+                        alignment: center;
+                        spacing: 16px;
+                        Text {
+                            text: "Link WhatsRust to your account";
+                            color: Theme.text;
+                            font-size: 24px;
+                            font-weight: 700;
+                            wrap: word-wrap;
+                        }
+                        for step[index] in ["Open Linked devices on your phone.", "Choose Link a device.", "Point your phone at this code."]: HorizontalLayout {
+                            spacing: 12px;
+                            Rectangle {
+                                width: 26px;
+                                height: 26px;
+                                border-radius: 8px;
+                                background: Theme.accent-soft;
+                                Text { text: index + 1; color: Theme.accent; font-size: 13px; font-weight: 700; }
+                            }
+                            Text { text: step; color: Theme.text; vertical-alignment: center; wrap: word-wrap; }
+                        }
+                        Text {
+                            text: root.linking-note != "" ? root.linking-note : "WhatsRust is an unofficial client.";
+                            color: root.linking-note != "" ? Theme.accent : Theme.muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    Rectangle {
+                        width: 292px;
+                        height: 292px;
+                        border-radius: 16px;
+                        background: white;
+                        if root.has-link-code: Image {
+                            source: root.link-code;
+                            width: 260px;
+                            height: 260px;
+                            image-rendering: pixelated;
+                        }
+                        if !root.has-link-code: Text {
+                            text: "Getting a new code…";
+                            color: #5a6573;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.page != Page.linking: HorizontalLayout {
+        Rectangle {
+            width: 72px;
+            background: Theme.rail;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 6px;
+                RailButton {
+                    icon: Icons.chats;
+                    label: "Chats";
+                    badge: root.unread-chats;
+                    current: root.page == Page.chats;
+                    clicked => { root.page = Page.chats; }
+                }
+                RailButton {
+                    icon: Icons.status;
+                    label: "Status";
+                    current: root.page == Page.status;
+                    clicked => { root.page = Page.status; }
+                }
+                RailButton {
+                    icon: Icons.call;
+                    label: "Calls";
+                    current: root.page == Page.calls;
+                    clicked => { root.page = Page.calls; }
+                }
+                Rectangle { vertical-stretch: 1; }
+                RailButton {
+                    icon: Icons.settings;
+                    label: "Settings";
+                    current: root.page == Page.settings;
+                    clicked => {
+                        root.page = Page.settings;
+                        root.open-settings();
+                    }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    padding-top: 4px;
+                    padding-bottom: 6px;
+                    Avatar {
+                        size: 38px;
+                        initials: root.me.initials;
+                        tint: Theme.accent;
+                        picture: root.me.picture;
+                        has-picture: root.me.has-picture;
+                        accessible-role: button;
+                        accessible-label: "Your account";
+                        TouchArea {
+                            clicked => {
+                                root.section = Section.account;
+                                root.page = Page.settings;
+                                root.open-settings();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            width: 330px;
+            background: Theme.panel;
+            VerticalLayout {
+                VerticalLayout {
+                    padding: 16px;
+                    padding-bottom: 10px;
+                    spacing: 13px;
+                    HorizontalLayout {
+                        Text {
+                            text: root.page == Page.chats ? "Chats" : root.page == Page.status ? "Status" : root.page == Page.calls ? "Calls" : "Settings";
+                            color: Theme.text;
+                            font-size: 22px;
+                            font-weight: 700;
+                            horizontal-stretch: 1;
+                        }
+                        // Only worth space when something is off.
+                        if root.connection != "Connected": Text {
+                            text: root.connection;
+                            color: Theme.accent;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if root.page == Page.chats: SearchField {
+                        placeholder: "Search chats and messages";
+                        edited(text) => { root.search(text); }
+                    }
+                    if root.page == Page.chats: HorizontalLayout {
+                        alignment: start;
+                        spacing: 7px;
+                        for name[index] in ["All", "Unread", "Groups"]: Chip {
+                            label: name;
+                            current: root.filter == index;
+                            clicked => {
+                                root.filter = index;
+                                root.filter-changed();
+                            }
+                        }
+                    }
+                }
+                if root.page == Page.chats && root.chats.length > 0: ListView {
+                    for row in root.chats: ChatItem {
+                        item: row;
+                        clicked => { root.open-chat(row.jid); }
+                    }
+                }
+                if root.page == Page.chats && root.chats.length == 0: EmptyState {
+                    vertical-stretch: 1;
+                    icon: Icons.chats;
+                    title: "Nothing here";
+                    detail: "No chats match this view.";
+                }
+                if root.page == Page.status && root.status-authors.length > 0: ListView {
+                    for row in root.status-authors: ChatItem {
+                        item: row;
+                        clicked => { root.open-status(row.jid); }
+                    }
+                }
+                if root.page == Page.status && root.status-authors.length == 0: EmptyState {
+                    vertical-stretch: 1;
+                    icon: Icons.status;
+                    title: "No recent status posts";
+                    detail: "Posts from the last 24 hours appear here.";
+                }
+                if root.page == Page.calls: EmptyState {
+                    vertical-stretch: 1;
+                    icon: Icons.call;
+                    title: "No call history yet";
+                    detail: "To call someone, open their chat and press the phone button.";
+                }
+                if root.page == Page.settings: SettingsMenu {
+                    vertical-stretch: 1;
+                    section <=> root.section;
+                }
+            }
+            Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            if root.call-phase != "": Rectangle {
+                height: 60px;
+                background: Theme.accent-soft;
+                HorizontalLayout {
+                    padding: 12px;
+                    padding-left: 24px;
+                    spacing: 10px;
+                    Text {
+                        text: root.call-phase == "ringing" ? root.call-name + " is calling" : root.call-phase == "dialing" ? "Calling " + root.call-name + "…" : "On a call with " + root.call-name;
+                        color: Theme.text;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if root.call-phase == "ringing": ActionButton {
+                        label: "Answer";
+                        primary: true;
+                        clicked => { root.answer(); }
+                    }
+                    if root.call-phase == "connected": ActionButton {
+                        label: root.muted ? "Unmute" : "Mute";
+                        clicked => {
+                            root.muted = !root.muted;
+                            root.mute(root.muted);
+                        }
+                    }
+                    ActionButton {
+                        label: root.call-phase == "ringing" ? "Decline" : "Hang up";
+                        danger: true;
+                        clicked => { root.hang-up(); }
+                    }
+                }
+            }
+            if root.notice != "": Rectangle {
+                height: 48px;
+                background: Theme.raised;
+                HorizontalLayout {
+                    padding: 5px;
+                    padding-left: 24px;
+                    padding-right: 14px;
+                    Text {
+                        text: root.notice;
+                        color: Theme.danger;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    IconButton { icon: Icons.close; label: "Dismiss"; clicked => { root.dismiss-notice(); } }
+                }
+            }
+            if root.page == Page.settings: SettingsPage {
+                vertical-stretch: 1;
+                section: root.section;
+                preferences <=> root.preferences;
+                themes: root.themes;
+                accents: root.accents;
+                me: root.me;
+                version: root.version;
+                storage-used: root.storage-used;
+                data-folder: root.data-folder;
+                changed-preferences => { root.preferences-changed(); }
+                clear-storage => { root.clear-storage(); }
+                unlink => { root.unlink(); }
+            }
+            if root.page != Page.settings && !root.chat-open: Backdrop {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            border-radius: 20px;
+                            background: Theme.panel;
+                            EmptyState {
+                                icon: Icons.chats;
+                                title: "Pick up where you left off";
+                                detail: "Choose a chat on the left to start reading.";
+                            }
+                        }
+                    }
+                }
+            }
+            if root.page != Page.settings && root.chat-open: HorizontalLayout {
+                vertical-stretch: 1;
+                Backdrop {
+                    horizontal-stretch: 1;
+                    VerticalLayout {
+                    Rectangle {
+                        height: Theme.header;
+                        background: Theme.panel;
+                        HorizontalLayout {
+                            padding: 11px;
+                            padding-left: 24px;
+                            padding-right: 16px;
+                            spacing: 13px;
+                            Avatar {
+                                size: 42px;
+                                initials: root.chat-initials;
+                                tint: root.chat-tint;
+                                picture: root.chat-picture;
+                                has-picture: root.chat-has-picture;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: root.chat-name;
+                                    color: Theme.text;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+                                if root.chat-presence != "": Text {
+                                    text: root.chat-presence;
+                                    color: Theme.accent;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    if root.can-call: IconButton {
+                                        icon: Icons.call;
+                                        label: "Call";
+                                        enabled: root.call-phase == "";
+                                        clicked => { root.dial(); }
+                                    }
+                                    IconButton {
+                                        icon: Icons.info;
+                                        label: "Details";
+                                        current: root.show-info;
+                                        clicked => { root.show-info = !root.show-info; }
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                    }
+                    history := ListView {
+                        vertical-stretch: 1;
+                        property <int> wanted: root.latest;
+                        init => { self.ensure-row-visible(root.messages.length - 1, ScrollBehavior.instant); }
+                        changed wanted => { self.ensure-row-visible(root.messages.length - 1, ScrollBehavior.instant); }
+                        scrolled => {
+                            if self.content-y > -40px { root.load-older(); }
+                        }
+                        for row in root.messages: MessageItem {
+                            item: row;
+                            available: history.visible-width;
+                            react(emoji) => { root.react(row.id, emoji); }
+                            open-attachment => { root.open-attachment(row.id); }
+                            retry => { root.retry(row.id); }
+                        }
+                    }
+                    if !root.viewing-status: Composer {
+                        draft <=> root.draft;
+                        recording: root.recording;
+                        edited(text) => { root.draft-changed(text); }
+                        send => { root.send(root.draft); }
+                        attach => { root.attach(); }
+                        toggle-recording => { root.toggle-recording(); }
+                        cancel-recording => { root.cancel-recording(); }
+                    }
+                    }
+                }
+                if root.show-info: Rectangle {
+                    width: 270px;
+                    background: Theme.panel;
+                    Rectangle { x: 0; width: 1px; background: Theme.line; }
+                    VerticalLayout {
+                        alignment: start;
+                        padding: 24px;
+                        padding-top: 34px;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            alignment: center;
+                            padding-bottom: 8px;
+                            Avatar {
+                                size: 104px;
+                                initials: root.chat-initials;
+                                tint: root.chat-tint;
+                                picture: root.chat-picture;
+                                has-picture: root.chat-has-picture;
+                            }
+                        }
+                        Text {
+                            text: root.chat-name;
+                            color: Theme.text;
+                            font-size: 18px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        if root.chat-detail != "": Text {
+                            text: root.chat-detail;
+                            color: Theme.muted;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                        }
+                        if root.chat-presence != "": Text {
+                            text: root.chat-presence;
+                            color: Theme.accent;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

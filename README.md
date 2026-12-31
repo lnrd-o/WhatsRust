@@ -1,0 +1,75 @@
+# WhatsRust
+
+A lightweight native Windows client for WhatsApp, written in Rust. It links to
+your account as a companion device. There is no browser engine inside: with a
+small test account it used about 40 MB of memory.
+
+![Chat window, Lagoon theme](docs/images/chat-lagoon.png)
+
+> **Unofficial.** WhatsRust is not affiliated with or endorsed by WhatsApp or
+> Meta. Using it may violate Meta's terms and could get your account restricted
+> or suspended. During testing, WhatsApp's server ended our test login once and
+> we do not know why. Use a spare number.
+
+## Download
+
+Get the Windows `.exe` from the Releases page. It needs no installer. The file is
+not code-signed, so Windows may warn you before opening it.
+
+| Midnight | Theme settings |
+|---|---|
+| ![Midnight theme](docs/images/chat-midnight.png) | ![Theme settings](docs/images/themes.png) |
+
+The screenshots show invented chats.
+
+## Build from source
+
+```powershell
+cargo run --release -p whatsrust              # link an account by QR code
+cargo run --release -p whatsrust -- --demo    # invented chats, no account
+cargo run --release -p whatsrust -- --data D:\other   # keep a separate profile
+```
+
+Building needs Rust 1.95+, the Microsoft C++ Build Tools, and `cmake` on `PATH`.
+
+## Your data
+
+Everything is in `%LOCALAPPDATA%\WhatsRust`, including downloaded files (`media`)
+and profile pictures (`pictures`). `session.db` holds the keys that keep
+you signed in: anyone who copies it may be able to use your account. The
+databases are not encrypted. `session.log` notes when and why WhatsApp ended a
+login, without message content or phone numbers.
+
+## Status
+
+Tried on a live account: linking, history, reconnecting after a restart, and
+profile pictures.
+
+Written, not yet tried against a live account: sending, receipts, reactions,
+presence and typing, sending and opening media, voice notes, viewing status
+posts, one-to-one voice calls, unlinking.
+
+If the login ends, WhatsRust shows a new QR code by itself. Linking a different
+number keeps each number's chats in a separate file.
+
+Settings cover 12 themes, accent colour, chat backdrop, text size, read receipts,
+online status, typing status and downloaded files. They are saved in `chats.db`
+and apply to this computer only.
+
+Not built yet: posting status, video and group calls, call history, replying to
+a specific message, sticker picker, changing your own name or photo,
+notifications, tray icon, installer.
+
+## Layout
+
+- `crates/store`: chat database
+- `crates/engine`: network session, media transfer, calls
+- `crates/audio`: microphone, speaker, voice-note files
+- `crates/app`: Slint window
+
+## License
+
+[MIT](LICENSE). The libraries inside the `.exe` keep their own licenses, listed in
+[THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt). The interface is made with
+[Slint](https://slint.dev), used under its Royalty-free license, and the protocol
+comes from [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust).

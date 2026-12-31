@@ -1,0 +1,15 @@
+[package]
+name = "whatsrust-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+async-channel = "2"
+cpal = "0.18"
+log = "0.4"
+ogg = "0.9"
+opus = "0.4"

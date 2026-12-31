@@ -1,0 +1,16 @@
+[package]
+name = "whatsrust-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+whatsrust-store = { path = "../store" }
+whatsrust-audio = { path = "../audio" }
+async-channel = "2"
+whatsapp-rust = { version = "0.9", features = ["voip"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+log = "0.4"

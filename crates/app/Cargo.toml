@@ -1,0 +1,28 @@
+[package]
+name = "whatsrust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+whatsrust-engine = { path = "../engine" }
+whatsrust-store = { path = "../store" }
+whatsrust-audio = { path = "../audio" }
+async-channel = "2"
+open = "5"
+rfd = { version = "0.18", default-features = false }
+slint = "1.19"
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+jiff = "1.1"
+dirs = "7"
+log = "0.4"
+env_logger = "0.11"
+
+[build-dependencies]
+winresource = "0.1"
+slint-build = "1.19"

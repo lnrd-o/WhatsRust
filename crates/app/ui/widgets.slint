@@ -1,0 +1,354 @@
+import { Theme, Icons } from "theme.slint";
+
+export component Icon inherits Image {
+    in property <color> tint: Theme.muted;
+    in property <length> size: 20px;
+    width: root.size;
+    height: root.size;
+    colorize: root.tint;
+    accessible-role: none;
+}
+
+// Rounded square, with presence shown as a bar along the lower edge.
+export component Avatar inherits Rectangle {
+    in property <string> initials;
+    in property <color> tint;
+    in property <image> picture;
+    in property <bool> has-picture;
+    in property <bool> online;
+    in property <length> size: 44px;
+    width: root.size;
+    height: root.size;
+    Rectangle {
+        width: root.size;
+        height: root.size;
+        border-radius: root.size * 0.28;
+        background: root.tint;
+        clip: true;
+        if !root.has-picture: Text {
+            text: root.initials;
+            color: white;
+            font-size: root.size * 0.35;
+            font-weight: 600;
+        }
+        if root.has-picture: Image {
+            source: root.picture;
+            width: 100%;
+            height: 100%;
+            image-fit: cover;
+        }
+    }
+    if root.online: Rectangle {
+        x: root.size * 0.2;
+        y: root.size - 4px;
+        width: root.size * 0.6;
+        height: 6px;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: Theme.panel;
+        background: Theme.online;
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> current;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    in property <length> size: 38px;
+    callback clicked;
+    width: root.size;
+    height: root.size;
+    border-radius: Theme.radius;
+    opacity: root.enabled ? 1 : 0.4;
+    background: root.primary ? Theme.accent : root.current ? Theme.selected : touch.has-hover ? Theme.raised : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    Icon {
+        source: root.icon;
+        tint: root.primary ? Theme.on-accent : root.current ? Theme.accent : touch.has-hover ? Theme.text : Theme.muted;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component RailButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> current;
+    in property <int> badge;
+    callback clicked;
+    height: 54px;
+    border-radius: Theme.radius;
+    background: root.current ? Theme.rail-selected : touch.has-hover ? Theme.rail-selected.with-alpha(0.5) : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    if root.current: Rectangle {
+        x: 0;
+        width: 3px;
+        height: 22px;
+        border-radius: 1.5px;
+        background: Theme.rail-current;
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 4px;
+        HorizontalLayout {
+            alignment: center;
+            Icon { source: root.icon; tint: root.current ? Theme.rail-current : Theme.rail-text; }
+        }
+        Text {
+            text: root.label;
+            color: root.current ? Theme.rail-current : Theme.rail-text;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+    }
+    if root.badge > 0: Rectangle {
+        x: parent.width - self.width - 5px;
+        y: 4px;
+        width: max(16px, badge-text.preferred-width + 8px);
+        height: 16px;
+        border-radius: 5px;
+        background: Theme.rail-current;
+        badge-text := Text {
+            text: root.badge > 99 ? "99+" : root.badge;
+            color: Theme.rail;
+            font-size: 10px;
+            font-weight: 700;
+        }
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component ActionButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    callback clicked;
+    min-width: text.preferred-width + 28px;
+    height: 36px;
+    border-radius: Theme.radius;
+    opacity: root.enabled ? 1 : 0.5;
+    background: root.primary ? Theme.accent : touch.has-hover ? Theme.selected : Theme.field;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    text := Text {
+        text: root.label;
+        color: root.primary ? Theme.on-accent : root.danger ? Theme.danger : Theme.text;
+        font-size: 13px;
+        font-weight: 600;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Needs a second press, for things that cannot be undone here.
+export component ConfirmButton inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> confirm-label;
+    callback confirmed;
+    property <bool> asking;
+    spacing: Theme.gap;
+    if !root.asking: ActionButton {
+        label: root.label;
+        danger: true;
+        clicked => { root.asking = true; }
+    }
+    if root.asking: ActionButton {
+        label: "Cancel";
+        clicked => { root.asking = false; }
+    }
+    if root.asking: ActionButton {
+        label: root.confirm-label;
+        danger: true;
+        clicked => {
+            root.asking = false;
+            root.confirmed();
+        }
+    }
+}
+
+export component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> current;
+    callback clicked;
+    width: text.preferred-width + 22px;
+    height: 28px;
+    border-radius: 8px;
+    background: root.current ? Theme.accent-soft : touch.has-hover ? Theme.selected : Theme.field;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    text := Text {
+        text: root.label;
+        color: root.current ? Theme.accent : Theme.muted;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component SearchField inherits Rectangle {
+    in property <string> placeholder;
+    callback edited(string);
+    height: 38px;
+    border-radius: Theme.radius;
+    background: Theme.field;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : transparent;
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 6px;
+        spacing: 9px;
+        VerticalLayout {
+            alignment: center;
+            Icon { source: Icons.search; size: 17px; }
+        }
+        Rectangle {
+            clip: true;
+            horizontal-stretch: 1;
+            input := TextInput {
+                width: 100%;
+                height: 100%;
+                single-line: true;
+                vertical-alignment: center;
+                color: Theme.text;
+                selection-background-color: Theme.accent;
+                selection-foreground-color: Theme.on-accent;
+                font-size: 13px;
+                accessible-label: root.placeholder;
+                edited => { root.edited(self.text); }
+            }
+            if input.text == "": Text {
+                x: 0;
+                text: root.placeholder;
+                color: Theme.muted;
+                font-size: 13px;
+            }
+        }
+        if input.text != "": VerticalLayout {
+            alignment: center;
+            IconButton {
+                size: 26px;
+                icon: Icons.close;
+                label: "Clear search";
+                clicked => {
+                    input.text = "";
+                    root.edited("");
+                }
+            }
+        }
+    }
+}
+
+export component Toggle inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked;
+    callback toggled(bool);
+    width: 42px;
+    height: 24px;
+    border-radius: 8px;
+    background: root.checked ? Theme.accent : Theme.selected;
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggled(!root.checked); }
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        width: 18px;
+        height: 18px;
+        border-radius: 6px;
+        background: root.checked ? Theme.on-accent : Theme.muted;
+        animate x { duration: 120ms; easing: ease-out; }
+    }
+    TouchArea { clicked => { root.toggled(!root.checked); } }
+}
+
+export component Card inherits Rectangle {
+    border-radius: 14px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.line;
+    VerticalLayout {
+        padding: 18px;
+        spacing: 16px;
+        @children
+    }
+}
+
+// A label and explanation on the left, one control on the right.
+export component SettingRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> detail;
+    spacing: 20px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 3px;
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        if root.detail != "": Text {
+            text: root.detail;
+            color: Theme.muted;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout { spacing: 6px; @children }
+    }
+}
+
+export component EmptyState inherits VerticalLayout {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> detail;
+    alignment: center;
+    spacing: 10px;
+    padding: 24px;
+    HorizontalLayout {
+        alignment: center;
+        Rectangle {
+            width: 68px;
+            height: 68px;
+            border-radius: 20px;
+            background: Theme.accent-soft;
+            Icon { source: root.icon; size: 30px; tint: Theme.accent; }
+        }
+    }
+    Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: 16px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+    Text {
+        text: root.detail;
+        color: Theme.muted;
+        font-size: 13px;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+}

@@ -1,0 +1,381 @@
+import { AboutSlint, ScrollView } from "std-widgets.slint";
+import { Backdrop, Theme, Icons } from "theme.slint";
+import { Avatar, Card, Chip, ConfirmButton, Icon, SettingRow, Toggle } from "widgets.slint";
+
+export struct Preferences {
+    theme: int,
+    accent: int,
+    backdrop: int,
+    // 0 small, 1 normal, 2 large
+    text-size: int,
+    send-receipts: bool,
+    show-online: bool,
+    share-typing: bool,
+}
+
+export struct ThemeCard {
+    name: string,
+    rail: color,
+    panel: color,
+    canvas: color,
+    mine: color,
+    theirs: color,
+    text: color,
+    accent: color,
+}
+
+export struct Me {
+    name: string,
+    number: string,
+    initials: string,
+    picture: image,
+    has-picture: bool,
+}
+
+export enum Section { account, appearance, privacy, storage, about }
+
+component SectionButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <string> detail;
+    in property <bool> current;
+    callback clicked;
+    height: 60px;
+    border-radius: 12px;
+    background: root.current ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            Icon { source: root.icon; tint: root.current ? Theme.accent : Theme.muted; }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.label; color: Theme.text; font-size: 14px; font-weight: 600; }
+            Text { text: root.detail; color: Theme.muted; font-size: 12px; overflow: elide; }
+        }
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+// A small drawing of the app in the theme's own colours.
+component ThemeButton inherits Rectangle {
+    in property <ThemeCard> card;
+    in property <bool> current;
+    callback clicked;
+    height: 122px;
+    accessible-role: button;
+    accessible-label: root.card.name + (root.current ? ", current theme" : "");
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        y: 0;
+        height: 94px;
+        border-radius: 12px;
+        border-width: root.current ? 2px : 1px;
+        border-color: root.current ? Theme.accent : touch.has-hover ? Theme.muted : Theme.line;
+        Rectangle {
+            x: 3px;
+            y: 3px;
+            width: parent.width - 6px;
+            height: parent.height - 6px;
+            border-radius: 9px;
+            background: root.card.canvas;
+            clip: true;
+            Rectangle { x: 0; width: 14px; background: root.card.rail; }
+            Rectangle {
+                x: 14px;
+                width: parent.width * 0.3;
+                background: root.card.panel;
+                for row in 3: Rectangle {
+                    x: 6px;
+                    y: 10px + row * 18px;
+                    width: parent.width - 12px;
+                    height: 5px;
+                    border-radius: 2px;
+                    background: row == 0 ? root.card.accent : root.card.text.with-alpha(0.25);
+                }
+            }
+            Rectangle {
+                x: 14px + parent.width * 0.3 + 8px;
+                y: 14px;
+                width: parent.width * 0.32;
+                height: 18px;
+                border-radius: 5px;
+                background: root.card.theirs;
+            }
+            Rectangle {
+                x: parent.width - self.width - 8px;
+                y: 40px;
+                width: parent.width * 0.36;
+                height: 26px;
+                border-radius: 5px;
+                background: root.card.mine;
+            }
+        }
+    }
+    Text {
+        y: 101px;
+        text: root.card.name;
+        color: root.current ? Theme.accent : Theme.text;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component SettingsMenu inherits VerticalLayout {
+    in-out property <Section> section;
+    padding: 8px;
+    spacing: 2px;
+    alignment: start;
+    SectionButton {
+        icon: Icons.account;
+        label: "Account";
+        detail: "Profile and this device";
+        current: root.section == Section.account;
+        clicked => { root.section = Section.account; }
+    }
+    SectionButton {
+        icon: Icons.appearance;
+        label: "Appearance";
+        detail: "Theme and text size";
+        current: root.section == Section.appearance;
+        clicked => { root.section = Section.appearance; }
+    }
+    SectionButton {
+        icon: Icons.privacy;
+        label: "Privacy";
+        detail: "What others can see";
+        current: root.section == Section.privacy;
+        clicked => { root.section = Section.privacy; }
+    }
+    SectionButton {
+        icon: Icons.storage;
+        label: "Storage";
+        detail: "Downloaded files";
+        current: root.section == Section.storage;
+        clicked => { root.section = Section.storage; }
+    }
+    SectionButton {
+        icon: Icons.about;
+        label: "About";
+        detail: "Version and data";
+        current: root.section == Section.about;
+        clicked => { root.section = Section.about; }
+    }
+}
+
+export component SettingsPage inherits Rectangle {
+    in property <Section> section;
+    in-out property <Preferences> preferences;
+    in property <[ThemeCard]> themes;
+    in property <[color]> accents;
+    in property <Me> me;
+    in property <string> version;
+    property <length> room: root.width - 102px;
+    property <int> columns: max(2, floor(root.room / 160px));
+    property <length> card-width: (root.room - (root.columns - 1) * 14px) / root.columns;
+    in property <string> storage-used;
+    in property <string> data-folder;
+    callback changed-preferences;
+    callback clear-storage;
+    callback unlink;
+
+    ScrollView {
+        VerticalLayout {
+            alignment: start;
+            padding: 32px;
+            spacing: 18px;
+            Text {
+                text: root.section == Section.account ? "Account" : root.section == Section.appearance ? "Appearance" : root.section == Section.privacy ? "Privacy" : root.section == Section.storage ? "Storage" : "About";
+                color: Theme.text;
+                font-size: 24px;
+                font-weight: 700;
+            }
+            if root.section == Section.account: Card {
+                HorizontalLayout {
+                    spacing: 18px;
+                    Avatar {
+                        size: 80px;
+                        initials: root.me.initials;
+                        tint: Theme.accent;
+                        picture: root.me.picture;
+                        has-picture: root.me.has-picture;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        Text {
+                            text: root.me.name;
+                            color: Theme.text;
+                            font-size: 18px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        Text { text: root.me.number; color: Theme.muted; font-size: 13px; }
+                    }
+                }
+                Text {
+                    text: "Change your name and photo on your phone. They update here by themselves.";
+                    color: Theme.muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+            if root.section == Section.account: Card {
+                SettingRow {
+                    title: "Unlink this device";
+                    detail: "Signs WhatsRust out. Chats already saved on this computer stay here.";
+                    ConfirmButton {
+                        label: "Unlink";
+                        confirm-label: "Unlink now";
+                        confirmed => { root.unlink(); }
+                    }
+                }
+            }
+            if root.section == Section.appearance: Card {
+                Text { text: "Theme"; color: Theme.text; font-size: 14px; font-weight: 600; }
+                Rectangle {
+                    height: ceil(root.themes.length / root.columns) * 134px - 12px;
+                    for card[index] in root.themes: ThemeButton {
+                        x: mod(index, root.columns) * (root.card-width + 14px);
+                        y: floor(index / root.columns) * 134px;
+                        width: root.card-width;
+                        card: card;
+                        current: root.preferences.theme == index;
+                        clicked => { root.preferences.theme = index; root.changed-preferences(); }
+                    }
+                }
+            }
+            if root.section == Section.appearance: Card {
+                SettingRow {
+                    title: "Accent colour";
+                    detail: "The first one belongs to the theme.";
+                    for colour[index] in root.accents: Rectangle {
+                        width: 30px;
+                        height: 30px;
+                        border-radius: 10px;
+                        border-width: 2px;
+                        border-color: root.preferences.accent == index ? Theme.text : transparent;
+                        accessible-role: button;
+                        accessible-label: "Accent " + (index + 1);
+                        accessible-action-default => { root.preferences.accent = index; root.changed-preferences(); }
+                        Rectangle { width: 22px; height: 22px; border-radius: 7px; background: colour; }
+                        TouchArea { clicked => { root.preferences.accent = index; root.changed-preferences(); } }
+                    }
+                }
+                SettingRow {
+                    title: "Chat backdrop";
+                    detail: "Drawn behind your messages.";
+                    for name[index] in ["Plain", "Dots", "Waves", "Facets", "Stitches"]: Chip {
+                        label: name;
+                        current: root.preferences.backdrop == index;
+                        clicked => { root.preferences.backdrop = index; root.changed-preferences(); }
+                    }
+                }
+                Backdrop {
+                    height: 90px;
+                    border-radius: 12px;
+                    Rectangle {
+                        x: 16px;
+                        y: 14px;
+                        width: theirs.preferred-width + 26px;
+                        height: 30px;
+                        border-radius: 10px;
+                        background: Theme.bubble-theirs;
+                        theirs := Text { text: "How does this look?"; color: Theme.text; font-size: 13px; }
+                    }
+                    Rectangle {
+                        x: parent.width - self.width - 16px;
+                        y: 48px;
+                        width: mine.preferred-width + 26px;
+                        height: 30px;
+                        border-radius: 10px;
+                        background: Theme.bubble-mine;
+                        mine := Text { text: "Like mine now."; color: Theme.text; font-size: 13px; }
+                    }
+                }
+                SettingRow {
+                    title: "Text size";
+                    detail: "For names and messages.";
+                    for name[index] in ["Small", "Normal", "Large"]: Chip {
+                        label: name;
+                        current: root.preferences.text-size == index;
+                        clicked => { root.preferences.text-size = index; root.changed-preferences(); }
+                    }
+                }
+            }
+            if root.section == Section.privacy: Card {
+                SettingRow {
+                    title: "Send read receipts";
+                    detail: "When off, people are not told that you read their messages here, and those chats stay unread on your phone.";
+                    Toggle {
+                        label: "Send read receipts";
+                        checked: root.preferences.send-receipts;
+                        toggled(on) => { root.preferences.send-receipts = on; root.changed-preferences(); }
+                    }
+                }
+                SettingRow {
+                    title: "Appear online";
+                    detail: "When off, WhatsRust does not show you as online. You may also stop seeing when others are online or writing.";
+                    Toggle {
+                        label: "Appear online";
+                        checked: root.preferences.show-online;
+                        toggled(on) => { root.preferences.show-online = on; root.changed-preferences(); }
+                    }
+                }
+                SettingRow {
+                    title: "Show when I am writing";
+                    detail: "Also covers recording a voice note.";
+                    Toggle {
+                        label: "Show when I am writing";
+                        checked: root.preferences.share-typing;
+                        toggled(on) => { root.preferences.share-typing = on; root.changed-preferences(); }
+                    }
+                }
+            }
+            if root.section == Section.privacy: Text {
+                text: "These apply to WhatsRust on this computer only. Account-wide privacy is set on your phone.";
+                color: Theme.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if root.section == Section.storage: Card {
+                SettingRow {
+                    title: "Downloaded files";
+                    detail: root.storage-used + " used. The oldest files are removed above 512 MB.";
+                    ConfirmButton {
+                        label: "Clear";
+                        confirm-label: "Delete files";
+                        confirmed => { root.clear-storage(); }
+                    }
+                }
+                Text {
+                    text: "Messages are kept. Older attachments may no longer be available to download again, so save anything you need first.";
+                    color: Theme.muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+            if root.section == Section.about: Card {
+                SettingRow { title: "WhatsRust " + root.version; detail: "An unofficial client. It is not affiliated with WhatsApp or Meta."; }
+                SettingRow {
+                    title: "Interface toolkit";
+                    AboutSlint { width: 160px; height: 80px; }
+                }
+                SettingRow { title: "Where your data is"; detail: root.data-folder; }
+                Text {
+                    text: "Chats and sign-in keys on this computer are not encrypted. Anyone who copies that folder may be able to use your account.";
+                    color: Theme.muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
