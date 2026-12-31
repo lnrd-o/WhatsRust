@@ -54,7 +54,7 @@ impl Sound {
 }
 
 /// Reads an own file on a thread of its own, as [`whatsrust_video::read_sound`] asks.
-fn read(path: &Path) -> Result<Vec<i16>, whatsrust_audio::Error> {
+pub fn read(path: &Path) -> Result<Vec<i16>, whatsrust_audio::Error> {
     let path = path.to_owned();
     let sound = thread::spawn(move || whatsrust_video::read_sound(&path, LONGEST))
         .join()

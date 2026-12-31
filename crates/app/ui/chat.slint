@@ -39,6 +39,10 @@ export struct MessageRow {
     attachment-icon: string,
     preview: image,
     has-preview: bool,
+    sticker: image,
+    has-sticker: bool,
+    // Pressing the sticker plays a sound.
+    has-sound: bool,
     day: string,
     faded: bool,
 }
@@ -219,7 +223,7 @@ export component MessageItem inherits VerticalLayout {
             // The squared corner points at whoever spoke, on the first message only.
             border-top-left-radius: root.item.first && !root.item.mine ? 4px : 13px;
             border-top-right-radius: root.item.first && root.item.mine ? 4px : 13px;
-            background: root.item.mine ? Theme.bubble-mine : Theme.bubble-theirs;
+            background: root.item.has-sticker ? transparent : root.item.mine ? Theme.bubble-mine : Theme.bubble-theirs;
             TouchArea {
                 double-clicked => { root.choosing = !root.choosing; }
             }
@@ -258,7 +262,30 @@ export component MessageItem inherits VerticalLayout {
                     }
                     TouchArea { clicked => { root.open-attachment(); } }
                 }
-                if root.item.attachment != "" && !(root.item.has-preview && root.item.attachment-icon == "photo"): Attachment {
+                if root.item.has-sticker: Rectangle {
+                    width: 150px;
+                    height: 150px;
+                    accessible-role: button;
+                    accessible-label: root.item.has-sound ? "Sticker with sound" : "Sticker";
+                    accessible-action-default => { root.open-attachment(); }
+                    Image {
+                        source: root.item.sticker;
+                        width: 100%;
+                        height: 100%;
+                        image-fit: contain;
+                    }
+                    if root.item.has-sound: Rectangle {
+                        x: parent.width - self.width;
+                        y: parent.height - self.height;
+                        width: 26px;
+                        height: 26px;
+                        border-radius: 13px;
+                        background: Theme.accent;
+                        Icon { source: Icons.sound; size: 16px; tint: Theme.on-accent; }
+                    }
+                    TouchArea { clicked => { root.open-attachment(); } }
+                }
+                if root.item.attachment != "" && !root.item.has-sticker && !(root.item.has-preview && root.item.attachment-icon == "photo"): Attachment {
                     label: root.item.attachment;
                     icon: root.item.attachment-icon;
                     clicked => { root.open-attachment(); }

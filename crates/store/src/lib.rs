@@ -166,6 +166,11 @@ CREATE TABLE IF NOT EXISTS names (
     saved TEXT,
     push TEXT
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS aliases (
+    lid TEXT PRIMARY KEY,
+    pn TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS aliases_by_number ON aliases (pn);
 CREATE TABLE IF NOT EXISTS chats (
     jid TEXT PRIMARY KEY,
     unread INTEGER NOT NULL DEFAULT 0,
@@ -219,6 +224,10 @@ CREATE TABLE IF NOT EXISTS calls (
 );
 PRAGMA user_version = 1;
 ";
+
+/// How IDs end that hide the phone number, and those that are one.
+const LID: &str = "@lid";
+const NUMBER: &str = "@s.whatsapp.net";
 
 const COLUMNS: &str = "chat, id, sender, from_me, ts, kind, body, quoted_id, quoted_text, \
      delivery, edited, duration, media_ref, thumbnail, media_path";
@@ -458,15 +467,92 @@ impl Store {
         Ok(())
     }
 
-    pub fn display_name(&self, jid: &str) -> Result<String> {
+    /// Used for businesses, whose own chosen name matters more.
+    pub fn set_push_name_if_missing(&self, jid: &str, name: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO names (jid, push) VALUES (?1, ?2) \
+             ON CONFLICT DO UPDATE SET push = excluded.push WHERE COALESCE(push, '') = ''",
+            [jid, name],
+        )?;
+        Ok(())
+    }
+
+    /// Records that a private ID (`@lid`) and a phone number are one person.
+    pub fn set_alias(&self, lid: &str, pn: &str) -> Result<()> {
+        self.db
+            .prepare_cached(
+                "INSERT INTO aliases (lid, pn) VALUES (?1, ?2) \
+                 ON CONFLICT DO UPDATE SET pn = excluded.pn WHERE pn != excluded.pn",
+            )?
+            .execute([lid, pn])?;
+        Ok(())
+    }
+
+    /// The other ID of the same person, if it is known.
+    fn other_id(&self, jid: &str) -> Result<Option<String>> {
+        let query = if jid.ends_with(LID) {
+            "SELECT pn FROM aliases WHERE lid = ?1"
+        } else if jid.ends_with(NUMBER) {
+            "SELECT lid FROM aliases WHERE pn = ?1 LIMIT 1"
+        } else {
+            return Ok(None);
+        };
+        self.db.prepare_cached(query)?.query_row([jid], |row| row.get(0)).optional()
+    }
+
+    /// The same person's ID that contains their phone number, if it is known.
+    pub fn number_id(&self, jid: &str) -> Result<String> {
+        let other = if jid.ends_with(LID) { self.other_id(jid)? } else { None };
+        Ok(other.unwrap_or_else(|| jid.to_owned()))
+    }
+
+    /// Where something addressed to `jid` belongs, so that a person who turns
+    /// up under their other ID stays in one chat.
+    pub fn chat_for(&self, jid: &str) -> Result<String> {
+        if let Some(other) = self.other_id(jid)? {
+            if !self.has_messages(jid)? && self.has_messages(&other)? {
+                return Ok(other);
+            }
+        }
+        Ok(jid.to_owned())
+    }
+
+    fn has_messages(&self, chat: &str) -> Result<bool> {
+        self.db.prepare_cached("SELECT 1 FROM messages WHERE chat = ?1 LIMIT 1")?.exists([chat])
+    }
+
+    fn known_name(&self, jid: &str) -> Result<Option<String>> {
+        let other = self.other_id(jid)?;
         let found: Option<Option<String>> = self
             .db
             .prepare_cached(
-                "SELECT COALESCE(NULLIF(saved, ''), NULLIF(push, '')) FROM names WHERE jid = ?1",
+                "SELECT COALESCE(MAX(NULLIF(saved, '')), \
+                 MAX(CASE WHEN jid = ?1 THEN NULLIF(push, '') END), MAX(NULLIF(push, ''))) \
+                 FROM names WHERE jid IN (?1, ?2)",
             )?
-            .query_row([jid], |row| row.get(0))
+            .query_row(params![jid, other], |row| row.get(0))
             .optional()?;
-        Ok(found.flatten().unwrap_or_else(|| fallback_name(jid)))
+        Ok(found.flatten())
+    }
+
+    pub fn display_name(&self, jid: &str) -> Result<String> {
+        match self.known_name(jid)? {
+            Some(name) => Ok(name),
+            None => Ok(fallback_name(&self.number_id(jid)?)),
+        }
+    }
+
+    /// People with messages but no name, most recent first.
+    pub fn nameless_chats(&self, limit: usize) -> Result<Vec<String>> {
+        let mut nameless = Vec::new();
+        for chat in self.chats()? {
+            let person = chat.jid.ends_with(LID) || chat.jid.ends_with(NUMBER);
+            if person && chat.last.is_some() && self.known_name(&chat.jid)?.is_none() {
+                nameless.push(chat.jid);
+            }
+        }
+        nameless.truncate(limit);
+        Ok(nameless)
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -592,6 +678,10 @@ impl Store {
         for mut chat in rows {
             chat.name = self.display_name(&chat.jid)?;
             chat.last = self.page(&chat.jid, None, 1)?.pop();
+            // The same person may also be listed under their other ID.
+            if chat.last.is_none() && self.chat_for(&chat.jid)? != chat.jid {
+                continue;
+            }
             chats.push(chat);
         }
         chats.sort_by_key(|c| {
@@ -618,6 +708,12 @@ fn fallback_name(jid: &str) -> String {
         // The service's own announcements account.
         Some(("0", "s.whatsapp.net")) => "WhatsApp".into(),
         Some((user, "s.whatsapp.net")) => format!("+{user}"),
+        // A private ID says nothing to anyone; its end still tells two apart.
+        Some((user, "lid")) => {
+            let end = user.char_indices().rev().nth(3).map_or(0, |(index, _)| index);
+            format!("Unknown contact {}", &user[end..])
+        }
+        Some((_, "bot")) => "AI assistant".into(),
         Some((user, _)) => user.to_owned(),
         None => jid.to_owned(),
     }
@@ -629,6 +725,40 @@ mod tests {
 
     const ANA: &str = "10000000001@s.whatsapp.net";
     const ME: &str = "10000000009@s.whatsapp.net";
+
+    #[test]
+    fn a_person_is_named_under_both_ids() {
+        const LID_ANA: &str = "77000000004321@lid";
+        let store = Store::in_memory().unwrap();
+        assert_eq!(store.display_name(LID_ANA).unwrap(), "Unknown contact 4321");
+        store.set_alias(LID_ANA, ANA).unwrap();
+        assert_eq!(store.display_name(LID_ANA).unwrap(), "+10000000001");
+        store.set_push_name_if_missing(ANA, "Shop").unwrap();
+        store.set_push_name(LID_ANA, "ana").unwrap();
+        store.set_push_name_if_missing(LID_ANA, "Shop").unwrap();
+        assert_eq!(store.display_name(LID_ANA).unwrap(), "ana");
+        store.set_saved_name(ANA, "Ana Ruiz").unwrap();
+        assert_eq!(store.display_name(LID_ANA).unwrap(), "Ana Ruiz");
+        store.set_saved_name("5@g.us", "Hikers").unwrap();
+        assert_eq!(store.display_name("5@g.us").unwrap(), "Hikers");
+    }
+
+    #[test]
+    fn a_person_under_a_new_id_stays_in_one_chat() {
+        const LID_ANA: &str = "77000000004321@lid";
+        let store = Store::in_memory().unwrap();
+        store.insert_message(&Message::text(ANA, "1", ANA, false, 1, "hi"), false).unwrap();
+        store.ensure_chat(LID_ANA).unwrap();
+        assert_eq!(store.nameless_chats(9).unwrap(), [ANA]);
+        assert_eq!(store.chat_for(LID_ANA).unwrap(), LID_ANA);
+        assert_eq!(store.chats().unwrap().len(), 2);
+        store.set_alias(LID_ANA, ANA).unwrap();
+        assert_eq!(store.chat_for(LID_ANA).unwrap(), ANA);
+        assert_eq!(store.chat_for(ANA).unwrap(), ANA);
+        assert_eq!(store.chats().unwrap().len(), 1);
+        store.set_push_name(LID_ANA, "ana").unwrap();
+        assert!(store.nameless_chats(9).unwrap().is_empty());
+    }
 
     #[test]
     fn calls_are_listed_newest_first_until_cleared() {

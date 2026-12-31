@@ -70,6 +70,9 @@ pub fn fill(store: &mut Store, now: i64) -> Result<()> {
         voice.kind = Kind::Voice;
         voice.duration_secs = 14;
         store.insert_message(&voice, true)?;
+        let mut sticker = Message::text(marisol, "demo-sticker", marisol, false, now - 30, "");
+        sticker.kind = Kind::Sticker;
+        store.insert_message(&sticker, true)?;
         store.react(marisol, "demo-1", marisol, "🎉")?;
         store.set_flags(marisol, true, false, false)?;
         store.set_flags(hikers, false, true, false)?;
@@ -102,6 +105,54 @@ pub fn fill(store: &mut Store, now: i64) -> Result<()> {
         }
         Ok(())
     })
+}
+
+/// A sun that grows and shrinks, as a moving WebP picture.
+pub fn sticker() -> Vec<u8> {
+    const SIDE: u32 = 240;
+    let frame = |step: u32| {
+        let reach = 78.0 + (step as f32 * std::f32::consts::TAU / 12.0).sin() * 18.0;
+        let mut pixels = Vec::with_capacity((SIDE * SIDE * 4) as usize);
+        for index in 0..SIDE * SIDE {
+            let (x, y) = ((index % SIDE) as f32 - 120.0, (index / SIDE) as f32 - 120.0);
+            let rays = reach + (y.atan2(x) * 9.0).cos() * 14.0;
+            pixels.extend(match x.hypot(y) {
+                far if far < reach - 26.0 => [255, 206, 84, 255],
+                far if far < rays => [240, 130, 70, 255],
+                _ => [0; 4],
+            });
+        }
+        pixels
+    };
+    moving_webp(SIDE, 80, (0..12).map(frame))
+}
+
+/// Puts RGBA frames together as a square moving WebP picture.
+pub fn moving_webp(side: u32, delay: u32, frames: impl Iterator<Item = Vec<u8>>) -> Vec<u8> {
+    let chunk = |name: &[u8; 4], body: &[u8]| {
+        let mut chunk = name.to_vec();
+        chunk.extend((body.len() as u32).to_le_bytes());
+        chunk.extend(body);
+        chunk.resize(chunk.len().next_multiple_of(2), 0);
+        chunk
+    };
+    let short = |value: u32| value.to_le_bytes()[..3].to_vec();
+    let size = [short(side - 1), short(side - 1)].concat();
+    let mut body = b"WEBP".to_vec();
+    // Flags: moving, with transparency.
+    body.extend(chunk(b"VP8X", &[&[0x12, 0, 0, 0], &size[..]].concat()));
+    body.extend(chunk(b"ANIM", &[0; 6]));
+    for pixels in frames {
+        let mut still = Vec::new();
+        let encoder = image_webp::WebPEncoder::new(&mut still);
+        if encoder.encode(&pixels, side, side, image_webp::ColorType::Rgba8).is_err() {
+            continue;
+        }
+        // The frame is what follows the still picture's own header.
+        let head = [vec![0; 6], size.clone(), short(delay), vec![0b10]].concat();
+        body.extend(chunk(b"ANMF", &[&head[..], &still[12..]].concat()));
+    }
+    chunk(b"RIFF", &body)
 }
 
 /// Fills the call screen for a snapshot. `--phase ringing` shows an incoming call.

@@ -7477,6 +7477,7 @@ dependencies = [
  "dirs",
  "env_logger",
  "image",
+ "image-webp",
  "jiff",
  "log",
  "open",
@@ -7510,6 +7511,7 @@ name = "whatsrust-engine"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "image-webp",
  "log",
  "tokio",
  "whatsapp-rust",

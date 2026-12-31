@@ -61,6 +61,17 @@ the notification.
 New messages and incoming calls have their own sounds, chosen in Settings. They
 were made for this app. You can switch them off or use a sound file of your own.
 
+## Names and stickers
+
+Chats show the name from your address book, else the name the person or business
+chose, else their phone number. Once a day, WhatsRust asks WhatsApp for the public
+business names of up to 100 recent chats that have no name.
+
+Stickers in the open chat are downloaded and shown by themselves. The latest
+three move for a few rounds; press any other to play it. A speaker badge marks a
+sticker with a sound, which plays only when you press it. Attach a `.webp` file to
+send it as a sticker. Vector (Lottie) stickers are not drawn yet.
+
 ## Status
 
 Tried on a live account: linking, history, reconnecting after a restart, and
@@ -78,7 +89,7 @@ online status, typing status and downloaded files. They are saved in `chats.db`
 and apply to this computer only.
 
 Not built yet: posting status, group calls, background blur, replying to a
-specific message, sticker picker, changing your own name or photo,
+specific message, sticker picker, making a sticker with a sound, changing your own name or photo,
 installer.
 
 ## Layout

@@ -17,7 +17,7 @@ use whatsapp_rust::wacore::types::events::{ConnectFailureReason, EventHandler};
 
 use crate::{AnyError, Command, Context, Update, handle_event, pictures, run_commands};
 
-const DEVICE: i32 = 1;
+pub(crate) const DEVICE: i32 = 1;
 /// How long a session must last before a repeated unlink counts as a new event.
 const SETTLED: Duration = Duration::from_secs(120);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);

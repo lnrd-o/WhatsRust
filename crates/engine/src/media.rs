@@ -67,6 +67,10 @@ pub async fn upload(client: &Client, file: Outgoing) -> Result<wa::Message, AnyE
         _ => MediaType::Document,
     };
     let png = file.bytes.starts_with(b"\x89PNG");
+    let picture = match file.kind {
+        Kind::Sticker => Some(sticker_details(&file.bytes)?),
+        _ => None,
+    };
     let sent = client.upload(file.bytes, media_type, UploadOptions::default()).await?;
     let thumbnail = file.thumbnail;
 
@@ -101,6 +105,11 @@ pub async fn upload(client: &Client, file: Outgoing) -> Result<wa::Message, AnyE
             sticker.file_length = Some(sent.file_length);
             sticker.media_key_timestamp = Some(sent.media_key_timestamp);
             sticker.mimetype = Some("image/webp".into());
+            if let Some((width, height, animated)) = picture {
+                sticker.width = Some(width);
+                sticker.height = Some(height);
+                sticker.is_animated = Some(animated);
+            }
             let mut message = waproto::whatsapp::Message::default();
             message.sticker_message = MessageField::some(sticker);
             message
@@ -110,6 +119,39 @@ pub async fn upload(client: &Client, file: Outgoing) -> Result<wa::Message, AnyE
             DocumentOptions::default().with_file_name(file.file_name).with_caption(file.caption),
         ),
     })
+}
+
+/// Width, height, and whether it moves.
+fn sticker_details(bytes: &[u8]) -> Result<(u32, u32, bool), AnyError> {
+    let picture = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes))
+        .map_err(|_| "This file is not a WebP picture, so it cannot be sent as a sticker.")?;
+    let (width, height) = picture.dimensions();
+    Ok((width, height, picture.is_animated()))
+}
+
+/// The sound that comes with some stickers, and the file extension it needs.
+fn sound_of(media_ref: &[u8]) -> Option<(wa::message::AudioMessage, &'static str)> {
+    use wa::message::sticker_message::Audio;
+    let message = convert::decode(media_ref)?;
+    let Some(Audio::AudioMessage(audio)) = message.sticker_message.as_option()?.audio.clone()
+    else {
+        return None;
+    };
+    let extension = match audio.mimetype.as_deref().unwrap_or_default() {
+        kind if kind.starts_with("audio/mpeg") => "mp3",
+        kind if kind.starts_with("audio/mp4") || kind.starts_with("audio/aac") => "m4a",
+        kind if kind.contains("wav") => "wav",
+        _ => "ogg",
+    };
+    Some((*audio, extension))
+}
+
+pub async fn sticker_sound(
+    client: &Client,
+    media_ref: &[u8],
+) -> Result<Option<(Vec<u8>, &'static str)>, AnyError> {
+    let Some((audio, extension)) = sound_of(media_ref) else { return Ok(None) };
+    Ok(Some((client.download(&audio, DownloadLimits::default()).await?, extension)))
 }
 
 /// Downloads the attachment described by a stored `media_ref`.
@@ -199,6 +241,35 @@ mod tests {
         assert_eq!(cache_name("A1", Kind::Document, "report.pdf"), "A1.pdf");
         assert_eq!(cache_name("A1", Kind::Document, "report"), "A1.bin");
         assert_eq!(cache_name("A1", Kind::Voice, "x.exe"), "A1.ogg");
+    }
+
+    #[test]
+    fn a_sticker_keeps_its_sound_when_stored() {
+        use wa::message::sticker_message::Audio;
+        let stored = |audio| {
+            let mut sticker = wa::message::StickerMessage::default();
+            sticker.audio = audio;
+            let mut message = wa::Message::default();
+            message.sticker_message = MessageField::some(sticker);
+            convert::encode(&message)
+        };
+        let mut audio = wa::message::AudioMessage::default();
+        audio.mimetype = Some("audio/mp4".into());
+        audio.seconds = Some(3);
+        let (found, extension) =
+            sound_of(&stored(Some(Audio::AudioMessage(Box::new(audio))))).unwrap();
+        assert_eq!((found.seconds, extension), (Some(3), "m4a"));
+        assert!(sound_of(&stored(None)).is_none());
+    }
+
+    #[test]
+    fn only_real_webp_pictures_become_stickers() {
+        let mut webp = Vec::new();
+        image_webp::WebPEncoder::new(&mut webp)
+            .encode(&[9; 4 * 6], 3, 2, image_webp::ColorType::Rgba8)
+            .unwrap();
+        assert_eq!(sticker_details(&webp).unwrap(), (3, 2, false));
+        assert!(sticker_details(b"RIFF\x08\0\0\0WEBPnope").is_err());
     }
 
     #[test]

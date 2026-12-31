@@ -5,6 +5,7 @@ mod calls;
 pub mod convert;
 pub mod media;
 pub mod pictures;
+mod names;
 mod session;
 mod video;
 
@@ -16,7 +17,7 @@ pub use calls::{CallPhase, CallSetup};
 use calls::Calls;
 use convert::{Change, Envelope, change_from};
 use whatsrust_store::{Delivery, Kind, Message, Store};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 pub use video::Screen;
 pub use whatsrust_audio::Noise;
 pub use whatsrust_video::{Rgb, finish_recordings};
@@ -51,6 +52,8 @@ pub enum Command {
     Mute(bool),
     /// Download an attachment if needed, then report where it is.
     Fetch { chat: String, id: String },
+    /// Get a sticker ready to be shown, without a word if that fails.
+    Sticker { chat: String, id: String },
     React { chat: String, id: String, emoji: String },
     Revoke { chat: String, id: String },
     /// The user opened a chat: subscribe to presence and send read receipts.
@@ -103,6 +106,8 @@ pub enum Update {
     RecordingSaved(PathBuf),
     CallsChanged,
     AttachmentReady { kind: Kind, path: PathBuf },
+    /// No picture means it could not be downloaded.
+    Sticker { id: String, picture: Option<PathBuf>, sound: Option<PathBuf> },
     Activity { chat: String, sender: String, activity: Activity },
     Presence { contact: String, online: bool, last_seen: Option<i64> },
     HistoryProgress(u32),
@@ -131,6 +136,7 @@ struct Context {
     wanted: mpsc::UnboundedSender<pictures::Wanted>,
     calls: Calls,
     screen: Arc<Screen>,
+    sticker_turns: Arc<Semaphore>,
 }
 
 impl Context {
@@ -142,6 +148,11 @@ impl Context {
     fn emit(&self, update: Update) {
         // Fails only while the UI is shutting down.
         let _ = self.updates.send(update);
+    }
+
+    /// See [`Store::chat_for`].
+    fn chat_for(&self, jid: &str) -> String {
+        self.store().chat_for(jid).unwrap_or_else(|_| jid.to_owned())
     }
 
     fn want_picture(&self, jid: String, changed: bool) {
@@ -186,15 +197,17 @@ pub async fn start(data_dir: &Path) -> Result<Engine, AnyError> {
         wanted,
         calls: Calls::default(),
         screen: Arc::default(),
+        sticker_turns: Arc::new(Semaphore::new(3)),
     };
     let screen = context.screen.clone();
     let database = session::open(&session_path(data_dir)).await?;
+    names::learn_ids(&context, &database.store(session::DEVICE)).await;
     let bot = session::build(&context, &database).await?;
     tokio::spawn(session::supervise(context, database, bot, command_rx, wanted_rx));
     Ok(Engine { commands, updates, store, media: cache, pictures: faces, screen })
 }
 
-async fn handle_event(context: &Context, event: &Event, client: &Client) {
+async fn handle_event(context: &Context, event: &Event, client: &Arc<Client>) {
     match event {
         Event::PairingQrCode(qr) => {
             context.emit(Update::LinkCode { code: qr.code.clone(), valid_for: qr.timeout });
@@ -208,6 +221,7 @@ async fn handle_event(context: &Context, event: &Event, client: &Client) {
             // The UI decides whether to appear online, from the user's settings.
             context.emit(Update::Connected);
             context.emit(Update::Me { jid: own_id(client), name: client.push_name() });
+            names::refresh(context, client).await;
         }
         Event::Disconnected(_) => context.emit(Update::Disconnected),
         Event::Messages(batch) => {
@@ -222,7 +236,7 @@ async fn handle_event(context: &Context, event: &Event, client: &Client) {
                 ReceiptType::Played => Delivery::Played,
                 _ => return,
             };
-            let chat = receipt.source.chat.to_string();
+            let chat = context.chat_for(&receipt.source.chat.to_string());
             {
                 let store = context.store();
                 for id in &receipt.message_ids {
@@ -232,7 +246,7 @@ async fn handle_event(context: &Context, event: &Event, client: &Client) {
             context.emit(Update::ChatChanged { chat });
         }
         Event::ChatPresence(update) => context.emit(Update::Activity {
-            chat: update.source.chat.to_string(),
+            chat: context.chat_for(&update.source.chat.to_string()),
             sender: update.source.sender.to_non_ad_string(),
             activity: match update.state {
                 ChatActivity::Typing => Activity::Typing,
@@ -241,12 +255,16 @@ async fn handle_event(context: &Context, event: &Event, client: &Client) {
             },
         }),
         Event::Presence(update) => context.emit(Update::Presence {
-            contact: update.from.to_non_ad_string(),
+            contact: context.chat_for(&update.from.to_non_ad_string()),
             online: update.status == PresenceStatus::Available,
             last_seen: update.last_seen.map(|time| time.as_secs()),
         }),
         Event::ContactUpdate(update) => {
-            if let Some(name) = update.action.full_name.as_deref() {
+            if let (Some(lid), Some(pn)) = (&update.action.lid_jid, &update.action.pn_jid) {
+                names::same_person(context, lid, pn);
+            }
+            let name = update.action.full_name.as_deref().filter(|name| !name.is_empty());
+            if let Some(name) = name.or(update.action.first_name.as_deref()) {
                 let saved = context.store().set_saved_name(&update.jid.to_non_ad_string(), name);
                 context.check("contact", saved);
                 context.emit(Update::ChatsChanged);
@@ -264,7 +282,10 @@ async fn handle_event(context: &Context, event: &Event, client: &Client) {
             context.emit(Update::Me { jid: own_id(client), name: client.push_name() });
         }
         Event::IncomingCall(call) => context.calls.on_signal(context, client, call).await,
-        Event::HistorySync(history) => import_history(context, history),
+        Event::HistorySync(history) => {
+            import_history(context, history);
+            names::refresh(context, client).await;
+        }
         _ => {}
     }
 }
@@ -282,8 +303,11 @@ fn use_account(context: &Context, id: &Jid) {
 
 fn on_message(context: &Context, item: &InboundMessage) {
     let source = &item.info.source;
+    if let Some(alt) = &source.sender_alt {
+        names::same_person(context, &source.sender.to_non_ad_string(), &alt.to_non_ad_string());
+    }
     let envelope = Envelope {
-        chat: source.chat.to_string(),
+        chat: context.chat_for(&source.chat.to_string()),
         id: item.info.id.to_string(),
         sender: source.sender.to_non_ad_string(),
         from_me: source.is_from_me,
@@ -297,6 +321,11 @@ fn on_message(context: &Context, item: &InboundMessage) {
         if !source.is_from_me && !item.info.push_name.is_empty() {
             let named = store.set_push_name(&envelope.sender, item.info.push_name.as_str());
             context.check("contact name", named);
+        }
+        let business = item.info.verified_name.as_ref().and_then(|it| it.name.as_deref());
+        if let Some(name) = business.filter(|name| !source.is_from_me && !name.is_empty()) {
+            let named = store.set_push_name_if_missing(&envelope.sender, name);
+            context.check("business name", named);
         }
         match context.check("message", apply(&store, &envelope, change, !is_status)) {
             Some(true) => {}
@@ -374,6 +403,11 @@ fn import_conversation(store: &Store, conversation: &wa::Conversation) -> whatsr
     if let Some(name) = conversation.name.as_deref().filter(|name| !name.is_empty()) {
         store.set_saved_name(chat, name)?;
     }
+    if let (Some(lid), Some(pn)) = (&conversation.lid_jid, &conversation.pn_jid) {
+        if names::is_pair(lid, pn) {
+            store.set_alias(lid, pn)?;
+        }
+    }
     store.set_flags(
         chat,
         conversation.pinned.unwrap_or(0) > 0,
@@ -393,6 +427,10 @@ fn import_conversation(store: &Store, conversation: &wa::Conversation) -> whatsr
             .clone()
             .or_else(|| key.participant.clone())
             .unwrap_or_else(|| if from_me { "me".into() } else { chat.to_owned() });
+        let named = info.verified_biz_name.as_ref().or(info.push_name.as_ref());
+        if let Some(name) = named.filter(|name| !from_me && !name.is_empty()) {
+            store.set_push_name_if_missing(&sender, name)?;
+        }
         let envelope = Envelope {
             chat: chat.to_owned(),
             id,
@@ -493,9 +531,54 @@ async fn send_file(
 async fn fetch(context: &Context, client: &Client, chat: &str, id: &str) -> Result<(), AnyError> {
     let message = context.store().message(chat, id)?.ok_or("the message is gone")?;
     let kind = message.kind;
+    let path = file_of(context, client, message).await?;
+    context.emit(Update::AttachmentReady { kind, path });
+    Ok(())
+}
+
+/// The sticker's picture, and its sound if it has one.
+async fn fetch_sticker(
+    context: &Context,
+    client: &Client,
+    chat: &str,
+    id: &str,
+) -> Result<(PathBuf, Option<PathBuf>), AnyError> {
+    let message = context.store().message(chat, id)?.ok_or("the message is gone")?;
+    let media_ref = message.media_ref.clone();
+    let picture = file_of(context, client, message).await?;
+    let known = ["ogg", "mp3", "m4a", "wav"].map(|it| picture.with_extension(it));
+    if let Some(sound) = known.into_iter().find(|path| path.is_file()) {
+        return Ok((picture, Some(sound)));
+    }
+    let sound = match media_ref {
+        Some(media_ref) => media::sticker_sound(client, &media_ref).await,
+        None => Ok(None),
+    };
+    let sound = match sound {
+        Ok(Some((bytes, extension))) => {
+            let path = picture.with_extension(extension);
+            std::fs::write(&path, bytes)?;
+            Some(path)
+        }
+        Ok(None) => None,
+        // The picture is still worth showing.
+        Err(error) => {
+            log::warn!("sticker sound: {error}");
+            None
+        }
+    };
+    Ok((picture, sound))
+}
+
+/// Where the attachment is on disk, downloading it first if needed.
+async fn file_of(
+    context: &Context,
+    client: &Client,
+    message: Message,
+) -> Result<PathBuf, AnyError> {
+    let (chat, id, kind) = (&message.chat, &message.id, message.kind);
     if let Some(path) = message.media_path.map(PathBuf::from).filter(|path| path.is_file()) {
-        context.emit(Update::AttachmentReady { kind, path });
-        return Ok(());
+        return Ok(path);
     }
     let media_ref = message.media_ref.ok_or("it was never uploaded")?;
     let bytes = media::download(client, &media_ref).await?;
@@ -503,8 +586,7 @@ async fn fetch(context: &Context, client: &Client, chat: &str, id: &str) -> Resu
     std::fs::write(&path, bytes)?;
     context.store().set_media_path(chat, id, Some(&path.to_string_lossy()))?;
     media::trim_cache(&context.cache, media::CACHE_LIMIT)?;
-    context.emit(Update::AttachmentReady { kind, path });
-    Ok(())
+    Ok(path)
 }
 
 fn own_id(client: &Client) -> String {
@@ -584,6 +666,21 @@ async fn run_command(
                 }
             });
         }
+        Command::Sticker { chat, id } => {
+            let (context, client) = (context.clone(), client.clone());
+            tokio::spawn(async move {
+                // A chat can hold dozens of stickers; a few at a time is enough.
+                let _turn = context.sticker_turns.acquire().await;
+                let (picture, sound) = match fetch_sticker(&context, &client, &chat, &id).await {
+                    Ok((picture, sound)) => (Some(picture), sound),
+                    Err(error) => {
+                        log::info!("sticker: {error}");
+                        (None, None)
+                    }
+                };
+                context.emit(Update::Sticker { id, picture, sound });
+            });
+        }
         Command::React { chat, id, emoji } => {
             let Some(target) = context.store().message(&chat, &id)? else { return Ok(()) };
             let chat_jid: Jid = chat.parse()?;
@@ -610,9 +707,12 @@ async fn run_command(
                 client.presence().subscribe(jid.clone()).await?;
             }
             for message in unread {
-                let sender: Option<Jid> =
-                    if jid.is_group() { Some(message.sender.parse()?) } else { None };
-                client.mark_as_read(&jid, sender.as_ref(), &[&message.id]).await?;
+                let sender: Jid = message.sender.parse()?;
+                // Outside groups, answer the ID the message came from: the chat
+                // may be kept under the person's other one.
+                let (chat, sender) =
+                    if jid.is_group() { (&jid, Some(&sender)) } else { (&sender, None) };
+                client.mark_as_read(chat, sender, &[&message.id]).await?;
             }
         }
         Command::SetActivity { chat, activity } => {

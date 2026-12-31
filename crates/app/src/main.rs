@@ -6,6 +6,7 @@ mod demo;
 mod notifications;
 mod settings;
 mod sounds;
+mod stickers;
 mod themes;
 mod view;
 
@@ -75,6 +76,7 @@ struct App {
     call_started: Option<std::time::Instant>,
     call_clock: slint::Timer,
     sounds: sounds::Sounds,
+    stickers: RefCell<stickers::Stickers>,
     /// Both absent in demo mode.
     tray: Option<slint::Weak<Tray>>,
     notifier: Option<notifications::Notifier>,
@@ -154,8 +156,11 @@ impl App {
     /// Fills the header and the details panel.
     fn show_person(&self, jid: &str) {
         let Some(window) = self.window.upgrade() else { return };
-        let name = self.store().display_name(jid).unwrap_or_else(|_| jid.to_owned());
-        let number = view::number(jid);
+        let (name, number) = {
+            let store = self.store();
+            let name = store.display_name(jid).unwrap_or_else(|_| jid.to_owned());
+            (name, view::number(&store.number_id(jid).unwrap_or_else(|_| jid.to_owned())))
+        };
         // Without a saved name the number is the title already.
         let detail = if number == name { String::new() } else { number };
         let picture = self.picture(jid);
@@ -309,10 +314,14 @@ impl App {
                 String::new()
             };
             let reactions = store.reactions(&message.chat, &message.id).unwrap_or_default();
-            rows.push(view::message_row(message, previous, &sender, &reactions));
+            let mut row = view::message_row(message, previous, &sender, &reactions);
+            self.stickers.borrow().dress(&mut row);
+            rows.push(row);
             previous = Some(message);
         }
+        drop(store);
         window.set_messages(ModelRc::new(VecModel::from(rows)));
+        self.request_stickers();
     }
 
     fn show_presence(&self) {
@@ -334,6 +343,7 @@ impl App {
             self.stop_recording();
             self.stop_typing();
             self.swap_draft(&chat);
+            self.stickers.borrow_mut().clear();
         }
         let (page, unread) = {
             let store = self.store();
@@ -577,6 +587,9 @@ impl App {
             return;
         }
         let Some(chat) = self.open_chat.clone() else { return };
+        if self.loaded.iter().any(|message| message.id == id && message.kind == Kind::Sticker) {
+            return self.press_sticker(&chat, &id);
+        }
         if self.commands.is_none() {
             return self.notice("Demo messages have no attachments to open.");
         }
@@ -610,6 +623,7 @@ impl App {
         self.open_chat = None;
         self.shown_person = None;
         self.loaded.clear();
+        self.stickers.borrow_mut().clear();
         self.online.clear();
         self.activity.clear();
         if let Some(window) = self.window.upgrade() {
@@ -646,6 +660,8 @@ impl App {
                 }
                 self.show_chats();
                 self.show_status();
+                self.stickers.borrow_mut().forget_failures();
+                self.request_stickers();
             }
             Update::Disconnected => {
                 window.set_connection("Reconnecting…".into());
@@ -733,6 +749,7 @@ impl App {
                 self.show_calls();
             }
             Update::CallsChanged => self.show_calls(),
+            Update::Sticker { id, picture, sound } => self.sticker_arrived(id, picture, sound),
             Update::AttachmentReady { kind, path } => self.attachment_ready(kind, &path),
             Update::Failed(reason) => {
                 // The linking page has no notice bar.
@@ -746,7 +763,11 @@ impl App {
 }
 
 fn play_note(path: &Path) -> Result<whatsrust_audio::Playback, whatsrust_audio::Error> {
-    let samples = whatsrust_audio::decode(&std::fs::read(path)?)?;
+    // Stickers may bring other formats than voice notes do.
+    let samples = match whatsrust_audio::decode(&std::fs::read(path)?) {
+        Ok(samples) => samples,
+        Err(_) => sounds::read(path)?,
+    };
     let (sender, receiver) = async_channel::unbounded();
     for block in samples.chunks(whatsrust_audio::RATE as usize / 10) {
         sender.try_send(block.to_vec())?;
@@ -893,6 +914,7 @@ fn connect_callbacks(window: &MainWindow, app: &Shared) {
     window.on_answer(move |video| a.borrow().command(Command::Answer { video }));
     calls::connect(window, app);
     sounds::connect(window, app);
+    stickers::connect(app);
     let a = app.clone();
     window.on_hang_up(move || {
         let app = a.borrow();
@@ -1015,6 +1037,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         call_started: None,
         call_clock: slint::Timer::default(),
         sounds: sounds::Sounds::default(),
+        stickers: RefCell::default(),
         tray: None,
         notifier: None,
         declined: Cell::default(),

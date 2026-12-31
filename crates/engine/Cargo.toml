@@ -12,6 +12,7 @@ whatsrust-store = { path = "../store" }
 whatsrust-audio = { path = "../audio" }
 whatsrust-video = { path = "../video" }
 async-channel = "2"
+image-webp = "0.2"
 whatsapp-rust = { version = "0.9", features = ["voip"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 log = "0.4"

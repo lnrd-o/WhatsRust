@@ -19,6 +19,7 @@ slint = { version = "1.19", features = ["system-tray"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image-webp = "0.2"
 jiff = "1.1"
 dirs = "7"
 log = "0.4"
